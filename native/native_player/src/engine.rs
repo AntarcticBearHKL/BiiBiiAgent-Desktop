@@ -7929,6 +7929,19 @@ impl Engine {
                 self.ui_dirty = true;
             }
             InputEvent::MouseLeave => {
+                // A captured left-button gesture keeps running outside the
+                // picture (progress drag, precision ruler, speed, sliders).
+                // Keep the chrome/preview alive until the captured LeftUp.
+                let drag_active = self.dragging
+                    || self.precision_dragging
+                    || self.tuner_drag.is_some()
+                    || self.speed_drag.is_some()
+                    || self.popup_drag.is_some()
+                    || self.clip_drag.is_some()
+                    || self.audio_fx_drag.is_some();
+                if drag_active {
+                    return;
+                }
                 self.pointer = None;
                 if !self.hover_pinned && self.hover_preview.take().is_some() {
                     self.ui_dirty = true;

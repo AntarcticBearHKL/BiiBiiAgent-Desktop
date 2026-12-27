@@ -286,6 +286,11 @@ pub struct WindowEvents {
     /// True while the owned sidebar window hosts the focusable WebView2 AI
     /// lane; mouse activation is allowed only in that mode.
     ai_lane_mode: AtomicBool,
+    /// A left button press in the player captured the mouse until release.
+    /// Without capture, releasing outside the window (e.g. over the separate
+    /// sidebar lane) swallowed WM_LBUTTONUP and left timeline drags armed, so
+    /// the next pointer move over the picture kept previewing the seek point.
+    press_capture: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -810,6 +815,13 @@ unsafe extern "system" fn wndproc(
                     // shadow/rounding must not stay in interaction mode.
                     unsafe { finish_drag(hwnd, events, state, false) };
                 }
+                if events.press_capture.swap(false, Ordering::SeqCst) {
+                    // The press lost capture before its matching button-up
+                    // (another window took it, or the button was released
+                    // outside). Finish any timeline / panel drag instead of
+                    // leaving the preview glued to the next pointer move.
+                    events.push(InputEvent::LeftUp);
+                }
             }
             LRESULT(0)
         }
@@ -1024,6 +1036,12 @@ unsafe extern "system" fn wndproc(
         }
         WM_LBUTTONDOWN => {
             if let Some(events) = events {
+                events.press_capture.store(true, Ordering::SeqCst);
+            }
+            // Keep receiving moves and the button-up even when the pointer
+            // leaves the picture (e.g. releasing over the separate sidebar).
+            unsafe { SetCapture(hwnd) };
+            if let Some(events) = events {
                 events.push(InputEvent::LeftDown {
                     x: loword(lparam.0),
                     y: hiword(lparam.0),
@@ -1032,10 +1050,14 @@ unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            if let Some(events) = events {
+                events.press_capture.store(false, Ordering::SeqCst);
+            }
             // Apply the pointer's final position even when the last move was
             // throttled, then finish the gesture.
             let _ = unsafe { update_drag(hwnd, events, true) };
             if unsafe { end_drag(hwnd, events) } {
+                let _ = unsafe { ReleaseCapture() };
                 if let Some(events) = events {
                     events.push(InputEvent::MouseMove {
                         x: loword(lparam.0),
@@ -1044,6 +1066,7 @@ unsafe extern "system" fn wndproc(
                 }
                 return LRESULT(0);
             }
+            let _ = unsafe { ReleaseCapture() };
             if let Some(events) = events {
                 events.push(InputEvent::LeftUp);
             }
