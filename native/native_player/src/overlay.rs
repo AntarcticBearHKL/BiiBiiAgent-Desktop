@@ -2090,7 +2090,7 @@ fn available_end_ms(model: &UiModel) -> u64 {
     let decoded_s = (model.queue_len as f64 + 1.0) / model.source_fps.max(1.0);
     let lead_s = model.net_lead_s.max(decoded_s).max(0.0);
     model
-        .position_ms
+        .playback_ms
         .saturating_add((lead_s * 1000.0).round() as u64)
         .min(duration)
 }
@@ -2102,7 +2102,13 @@ pub struct UiModel {
     /// 0 = pause at the end, 1 = loop, 2 = next / close.
     pub loop_mode: u8,
     pub loop_menu_open: bool,
+    /// Position used by the timeline/progress UI; during a drag preview this
+    /// is the preview target rather than the actual playback position.
     pub position_ms: u64,
+    /// Actual playback position (never replaced by drag preview). The cached
+    /// band and loaded heat-map cells are anchored here so previewing a seek
+    /// target cannot make the cached span follow the knob.
+    pub playback_ms: u64,
     pub duration_ms: u64,
     pub volume: u8,
     /// Eased 0..1 level drawn by the scroll OSD.
@@ -9038,13 +9044,15 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             0.0
         };
         let filled_right = track.left + track.width() * fraction;
-        // Cached/buffered span under the played fill, so the bar still shows
-        // how much is already available ahead of the pointer.
+        // Cached/buffered span sits underneath the played fill and is anchored
+        // to the real playback position's cache, never stretched to the drag
+        // preview target. Previewing an uncached point must show a gap, not
+        // pretend the file is already cached there.
         if model.duration_ms > 0 {
             let buffered_end = available_end_ms(model);
             let buffered_fraction =
-                (buffered_end as f32 / model.duration_ms as f32).clamp(fraction, 1.0);
-            if buffered_fraction > fraction + 0.0005 {
+                (buffered_end as f32 / model.duration_ms as f32).clamp(0.0, 1.0);
+            if buffered_fraction > 0.0005 {
                 let buffered = Rect {
                     left: track.left,
                     right: track.left + track.width() * buffered_fraction,

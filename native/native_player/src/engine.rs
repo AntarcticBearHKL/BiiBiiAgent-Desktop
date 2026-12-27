@@ -13125,6 +13125,7 @@ impl Engine {
             loop_mode: self.loop_mode,
             loop_menu_open: self.loop_menu_open,
             position_ms: self.drag_preview.unwrap_or(self.position_ms),
+            playback_ms: self.position_ms,
             duration_ms: self.duration_ms,
             volume: self.volume,
             volume_osd: self.volume_display,
