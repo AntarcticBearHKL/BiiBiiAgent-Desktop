@@ -3,7 +3,7 @@ import { call, cover, formatCount, relativeTime } from '../api';
 import { CoverImage } from '../components/CoverImage';
 import { ImageViewer } from '../components/ImageViewer';
 import {
-  IconBubble, IconLink, IconRefresh, IconShare, IconSpark, IconThumb,
+  IconBubble, IconRefresh, IconShare, IconSpark, IconThumb,
 } from '../components/Icons';
 import { useApp } from '../context';
 import type { DynamicItem, DynamicPage } from '../types';
@@ -87,8 +87,13 @@ function isForwardItem(item: DynamicItem) {
   return item.kind === 'forward' || Boolean(item.shared);
 }
 
+function isLiveItem(item: DynamicItem) {
+  return item.kind === 'live'
+    || Boolean(item.live_title || item.live_cover || item.live_url);
+}
+
 function isMediaItem(item: DynamicItem) {
-  if (isVideoItem(item) || isForwardItem(item)) return false;
+  if (isVideoItem(item) || isForwardItem(item) || isLiveItem(item)) return false;
   return item.images.length > 0
     || Boolean(item.article_id || item.article_title || item.link_title)
     || item.kind === 'article';
@@ -97,6 +102,7 @@ function isMediaItem(item: DynamicItem) {
 function kindLabel(item: DynamicItem) {
   if (isForwardItem(item)) return '转发';
   if (isVideoItem(item)) return '视频';
+  if (isLiveItem(item)) return '直播';
   if (item.article_id > 0 || item.article_title) return '专栏';
   if (item.images.length > 0) return '图文';
   return '动态';
@@ -105,11 +111,6 @@ function kindLabel(item: DynamicItem) {
 function externalUrlForArticle(item: DynamicItem) {
   if (item.article_id > 0) return `https://www.bilibili.com/read/cv${item.article_id}`;
   return item.link_url || '';
-}
-
-function openDynamic(item: DynamicItem) {
-  if (!item.id_str) return;
-  void window.biibiagent?.shell?.open(`https://t.bilibili.com/${item.id_str}`);
 }
 
 function MediaRail({ images, onOpen, shared = false }: {
@@ -201,6 +202,35 @@ function VideoTile({ item, compact = false }: { item: DynamicItem; compact?: boo
   );
 }
 
+function LiveTile({ item, compact = false }: { item: DynamicItem; compact?: boolean }) {
+  if (!isLiveItem(item)) return null;
+  const url = item.live_url || '';
+  const title = item.live_title || '直播间';
+  const meta = item.live_label
+    || (item.live_status === 1 ? '直播中' : '直播');
+  return (
+    <button
+      type="button"
+      className={`dy-live${compact ? ' compact' : ''}`}
+      onClick={() => url && window.biibiagent?.shell?.open(url)}
+    >
+      <span className="dy-live-cover">
+        {item.live_cover ? <CoverImage src={item.live_cover} alt="" /> : null}
+        <span className={`dy-live-badge${item.live_status === 1 ? ' living' : ''}`}>
+          {item.live_status === 1 ? '直播中' : '直播'}
+        </span>
+      </span>
+      <span className="dy-live-copy">
+        <span className="dy-live-title">{title}</span>
+        <span className="dy-live-meta">
+          <span>{meta}</span>
+          {item.live_online > 0 ? <span>{formatCount(item.live_online)} 看过</span> : null}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 function ArticleTile({ item }: { item: DynamicItem }) {
   const url = externalUrlForArticle(item);
   if (!item.article_title && !item.link_title) return null;
@@ -243,6 +273,7 @@ function SharedCard({ item, onOpenImage }: {
       />
       <VideoTile item={item} compact />
       <ArticleTile item={item} />
+      <LiveTile item={item} compact />
     </div>
   );
 }
@@ -284,6 +315,7 @@ function DynamicPost({ item, index, onLike, onOpenImage, onAuthor }: {
         <MediaRail images={item.images} onOpen={(imageIndex) => onOpenImage(item.images, imageIndex)} />
         <VideoTile item={item} />
         <ArticleTile item={item} />
+        <LiveTile item={item} />
         {item.shared ? (
           <SharedCard item={item.shared} onOpenImage={onOpenImage} />
         ) : item.kind === 'forward' ? (
@@ -309,16 +341,6 @@ function DynamicPost({ item, index, onLike, onOpenImage, onAuthor }: {
           <IconShare />
           <span>{formatCount(item.forward_count)}</span>
         </span>
-        <span className="dy-foot-spacer" />
-        <button
-          type="button"
-          className="dy-open"
-          onClick={() => openDynamic(item)}
-          title="在浏览器打开这条动态"
-        >
-          <IconLink size={12} />
-          <span>查看原动态</span>
-        </button>
       </footer>
     </article>
   );

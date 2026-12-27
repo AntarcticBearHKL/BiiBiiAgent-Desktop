@@ -4105,6 +4105,46 @@ mod dynamic_tests {
         assert_eq!(row.article_summary, "专栏摘要");
         assert!(row.article_cover.starts_with("http"));
     }
+
+    #[test]
+    fn live_rcmd_cards_decode_embedded_live_info() {
+        let feed_json = r#"{
+            "code": 0,
+            "data": {
+                "items": [{
+                    "id_str": "1286528612863836164",
+                    "type": "DYNAMIC_TYPE_LIVE_RCMD",
+                    "modules": {
+                        "module_author": {
+                            "name": "花栗鼠大队长", "mid": 22627844,
+                            "face": "https://i0.hdslb.com/bfs/face/a.jpg",
+                            "pub_time": "", "pub_ts": 1798381685
+                        },
+                        "module_dynamic": {
+                            "major": {
+                                "live_rcmd": {
+                                    "reserve_type": 0,
+                                    "content": "{\"type\":1,\"live_play_info\":{\"room_id\":27579539,\"uid\":22627844,\"live_status\":1,\"title\":\"一年没洗澡了，很粘人\",\"cover\":\"https://i0.hdslb.com/bfs/live/room.jpg\",\"online\":1681,\"area_name\":\"英雄联盟\",\"link\":\"//live.bilibili.com/27579539?live_from=85002\"}}"
+                                }
+                            }
+                        },
+                        "module_stat": {}
+                    }
+                }]
+            }
+        }"#;
+        let feed: DynamicFeedResp = serde_json::from_str(feed_json).expect("live feed");
+        let rows: Vec<DynamicItem> = feed.data.expect("data").items.into_iter().map(dynamic_from).collect();
+        let row = &rows[0];
+        assert_eq!(row.kind, "live");
+        assert_eq!(row.live_title, "一年没洗澡了，很粘人");
+        assert_eq!(row.live_label, "英雄联盟");
+        assert_eq!(row.live_status, 1);
+        assert_eq!(row.live_online, 1681);
+        assert_eq!(row.live_cover, "https://i0.hdslb.com/bfs/live/room.jpg");
+        assert_eq!(row.live_url, "https://live.bilibili.com/27579539?live_from=85002");
+        assert_eq!(row.pub_ts, 1798381685);
+    }
 }
 
 #[cfg(test)]
@@ -4708,6 +4748,13 @@ pub struct DynamicItem {
     pub link_cover: String,
     pub link_label: String,
     pub link_url: String,
+    /// Live recommendation / live-start card (`major.live_rcmd` or `major.live`).
+    pub live_title: String,
+    pub live_cover: String,
+    pub live_url: String,
+    pub live_label: String,
+    pub live_status: i64,
+    pub live_online: u64,
     pub images: Vec<String>,
     pub like_count: u64,
     pub liked: bool,
@@ -4936,6 +4983,64 @@ struct DynamicMajor {
     opus: Option<DynamicOpus>,
     #[serde(default)]
     common: Option<DynamicCommonRaw>,
+    #[serde(default)]
+    live: Option<DynamicLiveRaw>,
+    #[serde(default)]
+    live_rcmd: Option<DynamicLiveRcmdRaw>,
+}
+
+/// `major.live`: a live-room card attached to a dynamic.
+#[derive(Deserialize, Default)]
+struct DynamicLiveRaw {
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    id: i64,
+    #[serde(default, alias = "room_id", deserialize_with = "de_i64_flexible")]
+    roomid: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    cover: String,
+    #[serde(default, deserialize_with = "de_u64_flexible")]
+    online: u64,
+    #[serde(default)]
+    area_name: String,
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    live_status: i64,
+    #[serde(default)]
+    jump_url: String,
+    #[serde(default)]
+    link: String,
+}
+
+/// `major.live_rcmd`: `content` is a JSON-encoded string holding live_play_info.
+#[derive(Deserialize, Default)]
+struct DynamicLiveRcmdRaw {
+    #[serde(default)]
+    content: String,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicLiveRcmdContent {
+    #[serde(default)]
+    live_play_info: Option<DynamicLivePlayInfo>,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicLivePlayInfo {
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    room_id: i64,
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    live_status: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    cover: String,
+    #[serde(default, deserialize_with = "de_u64_flexible")]
+    online: u64,
+    #[serde(default)]
+    area_name: String,
+    #[serde(default)]
+    link: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -5522,6 +5627,12 @@ fn dynamic_from(raw: DynamicRawItem) -> DynamicItem {
     let mut link_cover = String::new();
     let mut link_label = String::new();
     let mut link_url = String::new();
+    let mut live_title = String::new();
+    let mut live_cover = String::new();
+    let mut live_url = String::new();
+    let mut live_label = String::new();
+    let mut live_status = 0i64;
+    let mut live_online = 0u64;
     let mut kind = String::new();
 
     if let Some(archive) = major.archive.as_ref() {
@@ -5612,6 +5723,49 @@ fn dynamic_from(raw: DynamicRawItem) -> DynamicItem {
     }
     images.truncate(9);
 
+    // Live-room recommendation cards carry no desc/opus/archive text; their
+    // title, cover and jump link live inside `live_rcmd.content` JSON (or in
+    // `major.live` for live-start cards). Without this the feed row rendered as
+    // an empty "动态".
+    if kind.is_empty() {
+        if let Some(live) = major.live.as_ref() {
+            let room = if live.roomid > 0 { live.roomid } else { live.id };
+            live_title = live.title.trim().to_string();
+            live_cover = normalize_url(&live.cover);
+            live_status = live.live_status;
+            live_online = live.online;
+            live_label = live.area_name.trim().to_string();
+            let raw_url = if !live.jump_url.trim().is_empty() {
+                live.jump_url.as_str()
+            } else {
+                live.link.as_str()
+            };
+            live_url = normalize_url(raw_url.trim());
+            if live_url.is_empty() && room > 0 {
+                live_url = format!("https://live.bilibili.com/{room}");
+            }
+        } else if let Some(rcmd) = major.live_rcmd.as_ref() {
+            if !rcmd.content.trim().is_empty() {
+                if let Ok(parsed) = serde_json::from_str::<DynamicLiveRcmdContent>(rcmd.content.as_str()) {
+                    if let Some(live) = parsed.live_play_info {
+                        live_title = live.title.trim().to_string();
+                        live_cover = normalize_url(&live.cover);
+                        live_status = live.live_status;
+                        live_online = live.online;
+                        live_label = live.area_name.trim().to_string();
+                        live_url = normalize_url(live.link.trim());
+                        if live_url.is_empty() && live.room_id > 0 {
+                            live_url = format!("https://live.bilibili.com/{}", live.room_id);
+                        }
+                    }
+                }
+            }
+        }
+        if !live_title.is_empty() || !live_cover.is_empty() || !live_url.is_empty() {
+            kind = "live".to_string();
+        }
+    }
+
     if kind.is_empty() {
         kind = if images.is_empty() {
             "text".to_string()
@@ -5654,6 +5808,12 @@ fn dynamic_from(raw: DynamicRawItem) -> DynamicItem {
         link_cover,
         link_label,
         link_url,
+        live_title,
+        live_cover,
+        live_url,
+        live_label,
+        live_status,
+        live_online,
         images,
         like_count: like.count,
         liked: like.status,

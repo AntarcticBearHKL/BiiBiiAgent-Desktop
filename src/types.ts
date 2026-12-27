@@ -378,6 +378,12 @@ export interface DynamicItem {
   link_cover: string;
   link_label: string;
   link_url: string;
+  live_title: string;
+  live_cover: string;
+  live_url: string;
+  live_label: string;
+  live_status: number;
+  live_online: number;
   images: string[];
   like_count: number;
   liked: boolean;
