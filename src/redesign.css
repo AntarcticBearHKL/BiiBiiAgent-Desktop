@@ -5878,6 +5878,27 @@ html, body, #root {
   font-size: 10.5px;
 }
 
+.provider-embed {
+  min-height: 560px;
+}
+.provider-frame {
+  display: block;
+  width: 100%;
+  height: clamp(560px, calc(100vh - 236px), 920px);
+  border: 0;
+  background: transparent;
+  color-scheme: light dark;
+}
+.provider-embed-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 320px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+
 @media (max-width: 820px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);

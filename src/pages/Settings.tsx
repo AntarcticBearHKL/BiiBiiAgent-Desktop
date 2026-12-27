@@ -336,37 +336,20 @@ export default function SettingsPage() {
           ) : null}
 
           {category === '模型接入' ? (
-            <div className="card panel">
-              <div className="panel-title">模型接入</div>
-              <div className="provider-card">
-                <div className="provider-card-main">
-                  <span className={`provider-dot${providerSummary?.configured ? ' on' : ''}`} />
-                  <div className="provider-card-text">
-                    <div className="provider-card-name">
-                      {providerSummary?.configured
-                        ? `${providerSummary.providerName || providerSummary.providerId || 'Provider'} · ${providerSummary.modelName || providerSummary.modelId || ''}`
-                        : '还没有配置模型服务'}
-                    </div>
-                    <div className="provider-card-meta">
-                      {providerSummary?.configured
-                        ? `${providerSummary.protocol || 'openai-chat'} · ${providerSummary.baseURL || ''}`
-                        : '打开模型接入设置，添加提供商和模型后，Agent 对话、AI 陪看与工具调用都会统一走当前 Provider。'}
-                    </div>
-                  </div>
+            <div className="provider-embed">
+              {providerSummary?.settingsUrl ? (
+                <iframe
+                  key={`${providerSummary.settingsUrl}|${settings.theme}`}
+                  className="provider-frame"
+                  src={providerSummary.settingsUrl}
+                  title="模型接入"
+                />
+              ) : (
+                <div className="provider-embed-loading">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>正在加载 Provider 设置…</span>
                 </div>
-                <button className="btn primary" onClick={() => window.biibiagent.provider.openSettings()}>
-                  打开模型接入设置
-                </button>
-              </div>
-              <div className="provider-feature-grid">
-                <div className="provider-feature"><b>多协议</b><span>OpenAI Chat / Responses、Anthropic Messages、Google Generative / Interactions</span></div>
-                <div className="provider-feature"><b>提供商目录</b><span>内置 336 家提供商与模型目录，支持模型发现、自定义 Base URL、环境变量与请求头</span></div>
-                <div className="provider-feature"><b>连接测试</b><span>接口连接、密钥认证、模型调用、流式输出、工具调用、视觉识别分步诊断</span></div>
-                <div className="provider-feature"><b>调试与生效</b><span>与移动端相同的 Provider 设置页；保存后写入 data/provider.json，所有 AI 请求即时切换</span></div>
-              </div>
-              <div className="provider-note">
-                模型接入设置会在独立窗口中打开完整 Provider 页面（模型目录 / 连接测试 / 调试 / 自定义目录添加），保存后立即生效。
-              </div>
+              )}
             </div>
           ) : null}
 
