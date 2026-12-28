@@ -36,6 +36,21 @@ const PROTOCOLS = [
 const CATALOG_PROVIDERS = 336;
 const MAX_BODY = 16 * 1024 * 1024;
 const DEFAULT_MODEL = 'deepseek-v4.1-flash';
+const REASONING_EFFORTS = new Set(['none', 'low', 'high', 'max']);
+// DeepSeek defaults to high when reasoning_effort is omitted, so keep the app
+// default at low unless the provider explicitly stores another valid level.
+function normalizeReasoningEffort(value) {
+  const effort = value == null ? '' : String(value).trim().toLowerCase();
+  return REASONING_EFFORTS.has(effort) ? effort : 'low';
+}
+function reasoningEffortFor(cfg) {
+  if (!cfg) return '';
+  const pid = String(cfg.providerId || '').toLowerCase();
+  const mid = String(cfg.modelId || '').toLowerCase();
+  const deepseek = mid.includes('deepseek') || pid === 'deepseek' || pid === 'hkl'
+    || pid === 'opencode' || pid === 'opencode-go';
+  return deepseek ? normalizeReasoningEffort(cfg.reasoningEffort) : '';
+}
 const OPENCODE_GO_URL = 'https://opencode.ai/zen/go/v1/chat/completions';
 // Trial HKL provider bound to the published app. Used whenever provider.json is
 // missing/invalid or yields no usable provider, so model access works out of the
@@ -366,6 +381,7 @@ function emptyConfig() {
     priceUnknown: true,
     priceLocal: false,
     maxOutputTokens: -1,
+    reasoningEffort: 'low',
     usable: false,
   };
 }
@@ -432,6 +448,7 @@ function configFromState(state) {
   cfg.timeoutSec = clampInt(optInt(provider, 'timeout', 300), 5, 600);
   cfg.retries = clampInt(optInt(provider, 'retries', 3), 0, 5);
   cfg.extraHeaders = isPlainObject(provider.extraSettings) ? provider.extraSettings : {};
+  cfg.reasoningEffort = normalizeReasoningEffort(provider.reasoningEffort);
   cfg.caps = Array.isArray(model.caps) ? model.caps : [];
   cfg.priceIn = optNumber(model, 'priceIn', -1);
   cfg.priceOut = optNumber(model, 'priceOut', -1);
@@ -572,7 +589,7 @@ function trialState() {
     requiresBaseUrl: false,
     docsUrl: '',
     plugin: null,
-    reasoningEffort: '',
+    reasoningEffort: 'low',
     timeout: 300,
     retries: 3,
     _activeModelId: TRIAL_MODEL_ID,
@@ -693,6 +710,7 @@ function defaultCallConfig() {
     env: {},
     extraHeaders: {},
     caps: [],
+    reasoningEffort: 'low',
     jsonMode: false,
     toolChoice: undefined,
   };
@@ -714,6 +732,7 @@ function callConfigFromStore(cfg) {
   c.env = isPlainObject(cfg.env) ? cfg.env : {};
   c.extraHeaders = isPlainObject(cfg.extraHeaders) ? cfg.extraHeaders : {};
   c.caps = Array.isArray(cfg.caps) ? cfg.caps : [];
+  c.reasoningEffort = normalizeReasoningEffort(cfg.reasoningEffort);
   return c;
 }
 
@@ -744,6 +763,7 @@ function callConfigFromJson(body) {
     c.modelName = optString(meta, 'name', '');
     if (Array.isArray(meta.caps)) c.caps = meta.caps;
   }
+  c.reasoningEffort = normalizeReasoningEffort(body.reasoningEffort);
   return c;
 }
 
@@ -1113,6 +1133,8 @@ function buildBody(cfg, messages, tools, maxTokens, stream, temperature) {
     if (pid === 'groq') body.max_completion_tokens = limit;
     else body.max_tokens = limit;
     if (pid === 'minimax') body.reasoning_split = true;
+    const effort = reasoningEffortFor(cfg);
+    if (effort) body.reasoning_effort = effort;
     if (stream) {
       body.stream = true;
       body.stream_options = { include_usage: true };

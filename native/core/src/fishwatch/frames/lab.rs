@@ -1533,7 +1533,7 @@ async fn ask_sheet(
                 }},
             ]},
         ],
-        "thinking": { "type": "disabled" },
+        "reasoning_effort": "low",
         "temperature": 0.1,
         "max_tokens": VISION_MAX_TOKENS,
         "stream": false,

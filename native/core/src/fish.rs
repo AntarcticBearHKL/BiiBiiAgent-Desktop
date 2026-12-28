@@ -14941,7 +14941,7 @@ fn sidebar_agent_request(
         "tool_choice": "auto",
         "temperature": 0.3,
         "max_tokens": 16_000,
-        "thinking": { "type": "disabled" },
+        "reasoning_effort": "low",
         "stream": stream,
     });
     if stream {
@@ -23836,7 +23836,7 @@ fn deepseek_multimodal_request(
         "response_format": { "type": "json_object" },
         "temperature": 0.3,
         "max_tokens": max_tokens,
-        "thinking": { "type": "disabled" },
+        "reasoning_effort": "low",
         "stream": false,
     })
 }
@@ -23853,7 +23853,7 @@ fn deepseek_request(model: &str, system: &str, user: &str, max_tokens: u32) -> s
         "response_format": { "type": "json_object" },
         "temperature": 0.3,
         "max_tokens": max_tokens,
-        "thinking": { "type": "disabled" },
+        "reasoning_effort": "low",
         "stream": false,
     })
 }
@@ -27705,7 +27705,7 @@ mod tests {
         );
         assert!(body.contains("\"response_format\":{\"type\":\"json_object\"}"));
         assert!(body.contains("\"max_tokens\":800"));
-        assert!(body.contains("\"thinking\":{\"type\":\"disabled\"}"));
+        assert!(body.contains("\"reasoning_effort\":\"low\""));
         assert!(body.contains("\"temperature\":0.3"));
         assert!(body.contains("deepseek-chat"));
         assert!(body.contains("AI 字幕"));
@@ -32405,7 +32405,7 @@ mod tests {
         assert_eq!(parsed["stream"], true);
         assert_eq!(parsed["stream_options"]["include_usage"], true);
         assert_eq!(parsed["max_tokens"], 16_000);
-        assert_eq!(parsed["thinking"]["type"], "disabled");
+        assert_eq!(parsed["reasoning_effort"], "low");
         assert_eq!(parsed["messages"][0]["role"], "user");
         assert!(!parsed["messages"]
             .as_array()

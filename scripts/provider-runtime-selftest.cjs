@@ -400,6 +400,7 @@ function buildState(mockBase, protocol, overrides) {
     noKey: !!o.noKey,
     timeout: o.timeout || 30,
     retries: o.retries !== undefined ? o.retries : 0,
+    reasoningEffort: o.reasoningEffort,
     envValues: o.envValues || {},
     extraSettings: o.extraSettings || {},
     models: [{
@@ -1463,6 +1464,27 @@ async function main() {
         prompt_cache_hit_tokens: 1,
         completion_tokens_details: { reasoning_tokens: 0 },
       });
+    });
+
+    await test('gateway sends low reasoning_effort for DeepSeek by default and honors overrides', async () => {
+      const gbase = info.gatewayBaseUrl;
+      const ask = async (overrides) => {
+        await setState(base, buildState(mockBase, 'openai-chat', overrides));
+        const before = mock.state.requests.length;
+        const r = await postJson(gbase + '/chat/completions', {
+          model: 'requested', messages: [{ role: 'user', content: 'hi' }], stream: false,
+        });
+        assert.strictEqual(r.status, 200, 'gateway error: ' + r.text);
+        return mock.state.requests.slice(before).find((q) => q.method === 'POST').body;
+      };
+      const dflt = await ask({ providerId: 'deepseek', modelId: 'deepseek-flash' });
+      assert.strictEqual(dflt.reasoning_effort, 'low');
+      const relay = await ask({ providerId: 'hkl', modelId: 'Free-Test-Model' });
+      assert.strictEqual(relay.reasoning_effort, 'low');
+      const high = await ask({ providerId: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high' });
+      assert.strictEqual(high.reasoning_effort, 'high');
+      const other = await ask({ providerId: 'mock-openai-chat', modelId: 'mock-model' });
+      assert.strictEqual(other.reasoning_effort, undefined);
     });
 
     await test('gateway mid-stream upstream error -> SSE error chunk after deltas', async () => {
