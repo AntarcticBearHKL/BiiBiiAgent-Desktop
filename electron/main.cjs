@@ -1459,17 +1459,32 @@ function ensureUpdateDownload(update) {
   void downloadUpdate(update, target);
 }
 
-/// Quit, then let a detached helper run the silent NSIS installer and relaunch
-/// the freshly installed app. The helper waits for this process (and the Rust
-/// engine) to exit first, so no file is locked during the install.
+/// Quit, then let a detached helper run the silent NSIS installer and let the
+/// installer relaunch the freshly installed app. The helper waits for this
+/// process (and the Rust engine) to exit first, so no file is locked during
+/// the install. PowerShell must be launched through `cmd start`: a bare
+/// detached powershell.exe on Windows exits immediately without running.
 function launchInstallerAfterExit(installer, relaunch) {
   const targets = [process.pid];
   if (engineProcess && engineProcess.pid) targets.push(engineProcess.pid);
   const script = updater.installerScript(installer, relaunch, targets);
   const encoded = updater.encodePowerShell(script);
   const helper = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+    'cmd.exe',
+    [
+      '/d',
+      '/c',
+      'start',
+      '""',
+      '/b',
+      'powershell.exe',
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-EncodedCommand',
+      encoded,
+    ],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
   helper.unref();

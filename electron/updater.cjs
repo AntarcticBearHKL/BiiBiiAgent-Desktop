@@ -103,8 +103,9 @@ async function downloadAsset(asset, target, onProgress) {
 }
 
 /// PowerShell that waits for the given PIDs to exit, runs the silent NSIS
-/// installer and relaunches the installed app. Exposed for the updater test:
-/// the quoting has to survive paths with spaces and apostrophes.
+/// installer and lets it relaunch the freshly installed app (`--force-run`).
+/// The relaunch must come from the installer: a portable/unpacked run's
+/// `process.execPath` points at the old folder, not the installed copy.
 function installerScript(installer, relaunch, pids) {
   const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
   const targets = (pids || []).filter((pid) => Number(pid) > 0);
@@ -121,8 +122,8 @@ function installerScript(installer, relaunch, pids) {
     '}',
     'Start-Sleep -Milliseconds 500',
     `$installer = ${quote(installer)}`,
-    "Start-Process -FilePath $installer -ArgumentList '/S','--updated' -Wait",
-    `if (Test-Path ${quote(relaunch)}) { Start-Process -FilePath ${quote(relaunch)} }`,
+    "Start-Process -FilePath $installer -ArgumentList '/S','--updated','--force-run' -Wait",
+    '',
   ].join('\n');
 }
 
