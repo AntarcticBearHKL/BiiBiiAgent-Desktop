@@ -490,8 +490,13 @@ unsafe fn start_drag(hwnd: HWND, events: Option<&WindowEvents>, mode: DragMode) 
         inset_right,
     });
     let resizing = matches!(mode, DragMode::Resize(_));
+    // WM_LBUTTONDOWN already captured the mouse for press-originated drags
+    // (picture / top bar / timeline). Calling SetCapture again from the engine
+    // thread while the window thread owns capture emits WM_CAPTURECHANGED,
+    // which cancels the drag immediately and made the whole video undraggable.
+    let already_captured = events.press_capture.load(Ordering::SeqCst);
     crate::log::line(&format!(
-        "window drag start mode={:?} window={}x{} client={}x{} aspect={aspect:.4}",
+        "window drag start mode={:?} window={}x{} client={}x{} aspect={aspect:.4} already_captured={already_captured}",
         match mode {
             DragMode::Move => "move",
             DragMode::Resize(_) => "resize",
@@ -511,7 +516,9 @@ unsafe fn start_drag(hwnd: HWND, events: Option<&WindowEvents>, mode: DragMode) 
         .store(resizing, Ordering::SeqCst);
     unsafe {
         begin_interaction(hwnd, resizing);
-        SetCapture(hwnd);
+        if !already_captured {
+            SetCapture(hwnd);
+        }
     }
     events.push(InputEvent::Interaction {
         active: true,
