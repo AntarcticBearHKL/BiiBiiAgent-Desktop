@@ -5934,6 +5934,14 @@ impl Engine {
             self.source.width,
             self.source.height
         ));
+        // Prewarm the AI sidebar's WebView2 while the player is showing its
+        // loading state. The window is already visible and the shell has been
+        // told the player is ready; clicking the AI tab later only flips
+        // visibility instead of blocking the video loop for hundreds of ms
+        // while WebView2 starts.
+        if !self.external && !self.mini && self.events.sidebar_hwnd().is_some() {
+            self.ai_ensure_webview();
+        }
         let mut last_status = String::new();
         while !self.quit {
             window::pump();
@@ -9074,7 +9082,7 @@ impl Engine {
     }
 
     fn ai_ensure_webview(&mut self) {
-        if self.ai_webview.is_some() || self.ai_webview_failed || !self.ai_lane_visible() {
+        if self.ai_webview.is_some() || self.ai_webview_failed {
             return;
         }
         if self.events.sidebar_hwnd().is_none() {
@@ -9091,9 +9099,19 @@ impl Engine {
         };
         let (tx, rx) = mpsc::channel();
         let dark = biibiagent::theme::resolve(biibiagent::settings::load().theme);
+        let lane_visible = self.ai_lane_visible();
+        let started = Instant::now();
         match crate::ai_webview::AiWebView::create(parent, &folder, tx, dark) {
-            Ok(webview) => {
-                log::line(&format!("ai webview created folder={folder}"));
+            Ok(mut webview) => {
+                if !lane_visible {
+                    // Prewarmed while the sidebar is still hidden: keep the page
+                    // loading in the background but do not show a child window.
+                    webview.set_visible(false);
+                }
+                log::line(&format!(
+                    "ai webview created folder={folder} visible={lane_visible} took_ms={:.1}",
+                    started.elapsed().as_secs_f32() * 1000.0
+                ));
                 self.ai_webview = Some(webview);
                 self.ai_webview_rx = Some(rx);
                 self.ai_page_ready = false;
