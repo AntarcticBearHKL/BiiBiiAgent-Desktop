@@ -1007,29 +1007,32 @@ export default function AiSidebar() {
 
   return (
     <div className="ai-shell">
+      {notice ? <div className="ai-notice" role="status">{notice}</div> : null}
+      <div className="ai-tabs" role="tablist" aria-label="AI 陪看">
+        {TABS.map((tab) => (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={`ai-tab${activeTab === tab.id ? ' is-active' : ''}`}
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
       {!ctx ? (
-        <div className="ai-empty">
-          <div className="ai-loading-dots"><i /><i /><i /></div>
-          <span>正在连接当前视频…</span>
+        <div className="ai-feed">
+          <section className="ai-card ai-skeleton-card" aria-busy="true">
+            <div className="ai-sec-title"><span className="ai-sec-name">正在连接当前视频…</span></div>
+            <div className="ai-skeleton-line" />
+            <div className="ai-skeleton-line short" />
+            <div className="ai-skeleton-line tiny" />
+          </section>
         </div>
       ) : (
         <>
-          {notice ? <div className="ai-notice" role="status">{notice}</div> : null}
-          <div className="ai-tabs" role="tablist" aria-label="AI 陪看">
-            {TABS.map((tab) => (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                className={`ai-tab${activeTab === tab.id ? ' is-active' : ''}`}
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
           {bundle?.agent_warning ? (
             <div className="ai-agent-warning" role="status">
               <span>{bundle.agent_warning}</span>

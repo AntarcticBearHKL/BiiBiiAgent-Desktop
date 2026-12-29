@@ -9102,14 +9102,13 @@ impl Engine {
         let lane_visible = self.ai_lane_visible();
         let started = Instant::now();
         match crate::ai_webview::AiWebView::create(parent, &folder, tx, dark) {
-            Ok(mut webview) => {
-                if !lane_visible {
-                    // Prewarmed while the sidebar is still hidden: keep the page
-                    // loading in the background but do not show a child window.
-                    webview.set_visible(false);
-                }
+            Ok(webview) => {
+                // Keep the controller visible even while prewarming: its parent
+                // sidebar window is hidden, but an invisible WebView2 suspends
+                // painting and the first open would show a blank frame until it
+                // renders the HTML shell/tabs/skeleton again.
                 log::line(&format!(
-                    "ai webview created folder={folder} visible={lane_visible} took_ms={:.1}",
+                    "ai webview created folder={folder} lane_visible={lane_visible} took_ms={:.1}",
                     started.elapsed().as_secs_f32() * 1000.0
                 ));
                 self.ai_webview = Some(webview);
@@ -9390,7 +9389,14 @@ impl Engine {
                 }
             }
         } else if let Some(webview) = self.ai_webview.as_mut() {
-            webview.set_visible(false);
+            // The AI WebView2 lives in the owned sidebar window. When that
+            // window is closed/hidden, leave the controller visible so the
+            // prewarmed page keeps its painted tab/skeleton frame ready. Only
+            // hide it when the same external sidebar window is displaying a
+            // different native lane.
+            if self.sidebar_open && self.sidebar_external && self.sidebar_tab != SidebarTab::Ai {
+                webview.set_visible(false);
+            }
         }
     }
 
@@ -9441,14 +9447,19 @@ impl Engine {
         if open && tab == SidebarTab::Episodes {
             self.center_sidebar_episode();
         }
-        self.sync_sidebar_window();
         let ai_lane = self.ai_lane_visible();
-        if open && tab == SidebarTab::Ai && !was_ai_lane {
-            self.ai_enter_panel();
-        } else if !ai_lane {
+        if ai_lane {
+            if let Some(webview) = self.ai_webview.as_mut() {
+                webview.set_visible(true);
+            }
+        } else if open && self.sidebar_external && tab != SidebarTab::Ai {
             if let Some(webview) = self.ai_webview.as_mut() {
                 webview.set_visible(false);
             }
+        }
+        self.sync_sidebar_window();
+        if open && tab == SidebarTab::Ai && !was_ai_lane {
+            self.ai_enter_panel();
         }
         self.sync_shared();
 
