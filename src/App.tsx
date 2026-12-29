@@ -393,6 +393,8 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     let timer: any;
     const touch = setTimeout(async () => {
       try {
+        const prefs = await window.biibiagent.update.prefs?.().catch(() => null);
+        if (prefs && prefs.auto === false) return;
         const result = await window.biibiagent.update.check();
         if (result?.update) {
           setNotice(result.update);
@@ -413,11 +415,18 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     // progress here; the banner turns into the restart-install action.
     const offProgress = window.biibiagent.update.onProgress?.((state: any) => setUpdateDownload(state));
     const offReady = window.biibiagent.update.onReady?.((state: any) => setUpdateDownload(state));
+    const offPrefs = window.biibiagent.update.onPrefs?.((prefs: any) => {
+      if (prefs && prefs.beta === false) {
+        setNotice((current: any) => (current?.prerelease ? null : current));
+        setUpdateDownload((current: any) => (current?.prerelease ? null : current));
+      }
+    });
     return () => {
       clearTimeout(timer);
       off?.();
       offProgress?.();
       offReady?.();
+      offPrefs?.();
     };
   }, [show]);
 
@@ -1124,7 +1133,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
               {notice ? (
                 <div className="banner">
                   <span>
-                    发现新版本 {notice.version}（当前 {appVersion}）
+                    发现{notice.prerelease ? '测试版' : '新版本'} {notice.version}（当前 {appVersion}）
                     {updateDownload?.version === notice.version && updateDownload.status === 'downloading'
                       ? ` · 正在后台下载 ${Math.round(updateDownload.percent || 0)}%`
                       : ''}

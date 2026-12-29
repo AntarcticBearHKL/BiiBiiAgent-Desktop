@@ -1324,18 +1324,100 @@ function createTray() {
   tray.on('double-click', () => showMainWindow());
 }
 
-function versionParts(value) {
-  return String(value || '').replace(/^v/i, '').split('.').map((part) => parseInt(part, 10) || 0);
+const PRERELEASE_HINT = /(alpha|beta|rc|pre|preview|test|dev|nightly)/i;
+
+function parseVersionInfo(value) {
+  const raw = String(value || '').trim().replace(/^v/i, '');
+  const match = raw.match(/^(\d+(?:\.\d+)*)(?:[-._]?([0-9A-Za-z][0-9A-Za-z._-]*))?$/);
+  if (!match) return null;
+  return {
+    raw,
+    core: match[1].split('.').map((part) => parseInt(part, 10) || 0),
+    pre: match[2] ? match[2].split(/[.\-_]+/).filter(Boolean) : [],
+  };
+}
+
+function isPrereleaseVersion(info) {
+  return !!(info && info.pre && info.pre.length > 0);
+}
+
+function compareVersionInfo(left, right) {
+  const length = Math.max(left.core.length, right.core.length);
+  for (let i = 0; i < length; i += 1) {
+    const a = left.core[i] || 0;
+    const b = right.core[i] || 0;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  const leftPre = isPrereleaseVersion(left);
+  const rightPre = isPrereleaseVersion(right);
+  if (!leftPre && !rightPre) return 0;
+  // A stable release outranks a prerelease with the same numeric core.
+  if (!leftPre) return 1;
+  if (!rightPre) return -1;
+  const preLength = Math.max(left.pre.length, right.pre.length);
+  for (let i = 0; i < preLength; i += 1) {
+    if (i >= left.pre.length) return -1;
+    if (i >= right.pre.length) return 1;
+    const a = left.pre[i];
+    const b = right.pre[i];
+    const aNumeric = /^\d+$/.test(a);
+    const bNumeric = /^\d+$/.test(b);
+    if (aNumeric && bNumeric) {
+      const av = Number(a);
+      const bv = Number(b);
+      if (av !== bv) return av < bv ? -1 : 1;
+    } else if (aNumeric !== bNumeric) {
+      // Semver: numeric identifiers have lower precedence than alphanumeric.
+      return aNumeric ? -1 : 1;
+    } else {
+      const av = a.toLowerCase();
+      const bv = b.toLowerCase();
+      if (av !== bv) return av < bv ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 function newer(remote, local) {
-  const a = versionParts(remote);
-  const b = versionParts(local);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if ((a[i] || 0) > (b[i] || 0)) return true;
-    if ((a[i] || 0) < (b[i] || 0)) return false;
+  const a = parseVersionInfo(remote);
+  if (!a) return false;
+  const b = parseVersionInfo(local);
+  if (!b) return true;
+  return compareVersionInfo(a, b) > 0;
+}
+
+function updatePrefsFile() {
+  return path.join(app.getPath('userData'), 'update-prefs.json');
+}
+
+function readUpdatePrefs() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(updatePrefsFile(), 'utf8')) || {};
+    return {
+      beta: raw.beta === true,
+      // Desktop already checks in the background on launch; keep that default,
+      // while beta/prerelease remains opt-in.
+      auto: raw.auto !== false,
+    };
+  } catch {
+    return { beta: false, auto: true };
   }
-  return false;
+}
+
+function writeUpdatePrefs(patch) {
+  const next = readUpdatePrefs();
+  if (patch && typeof patch.beta === 'boolean') next.beta = patch.beta;
+  if (patch && typeof patch.auto === 'boolean') next.auto = patch.auto;
+  try {
+    fs.mkdirSync(path.dirname(updatePrefsFile()), { recursive: true });
+    fs.writeFileSync(updatePrefsFile(), JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    /* read-only profile: keep in-memory result for this session */
+  }
+  if (!next.beta && updateDownload && updateDownload.prerelease) {
+    updateDownload = null;
+  }
+  return next;
 }
 
 /// One in-flight/completed installer download. The shell mirrors this to the
@@ -1353,6 +1435,8 @@ function updatePublicState() {
   return {
     version: updateDownload.version,
     status: updateDownload.status,
+    prerelease: !!updateDownload.prerelease,
+    channel: updateDownload.prerelease ? 'beta' : 'stable',
     received,
     total,
     percent: total > 0 ? Math.min(100, (received / total) * 100) : 0,
@@ -1383,8 +1467,8 @@ function cleanInstalledUpdates() {
   try {
     for (const name of fs.readdirSync(updatesDir())) {
       if (!/\.exe$/i.test(name)) continue;
-      const match = name.match(/(\d+\.\d+\.\d+)/);
-      if (match && !newer(`v${match[1]}`, APP_VERSION)) {
+      const match = name.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
+      if (match && !newer(match[1], APP_VERSION)) {
         fs.rmSync(path.join(updatesDir(), name), { force: true });
       }
     }
@@ -1430,6 +1514,7 @@ function ensureUpdateDownload(update) {
     if (!update.asset.size || stat.size === update.asset.size) {
       updateDownload = {
         version,
+        prerelease: !!update.prerelease,
         path: target,
         received: stat.size,
         total: stat.size,
@@ -1447,6 +1532,7 @@ function ensureUpdateDownload(update) {
   }
   updateDownload = {
     version,
+    prerelease: !!update.prerelease,
     path: target,
     received: 0,
     total: update.asset.size || 0,
@@ -1492,44 +1578,69 @@ function launchInstallerAfterExit(installer, relaunch) {
 
 function checkUpdate() {
   return new Promise((resolve, reject) => {
-    const client = new URL(RELEASE_API).protocol === 'http:' ? require('http') : https;
-    const request = client.get(RELEASE_API, { headers: { 'User-Agent': 'BiiBiiAgent-Electron', Accept: 'application/vnd.github+json' } }, (response) => {
+    const prefs = readUpdatePrefs();
+    const includeBeta = prefs.beta === true;
+    const apiUrl = RELEASE_API.includes('?') ? RELEASE_API : `${RELEASE_API}?per_page=30`;
+    const client = new URL(apiUrl).protocol === 'http:' ? require('http') : https;
+    const request = client.get(apiUrl, { headers: { 'User-Agent': 'BiiBiiAgent-Electron', Accept: 'application/vnd.github+json' } }, (response) => {
       let body = '';
       response.on('data', (chunk) => { body += chunk; });
       response.on('end', () => {
         try {
           const releases = JSON.parse(body);
           if (!Array.isArray(releases) || releases.length === 0) {
-            resolve({ current: APP_VERSION, update: null, download: updatePublicState() });
+            resolve({ current: APP_VERSION, beta: includeBeta, update: null, download: null });
             return;
           }
-          const release = releases.find((item) => !item.draft && !item.prerelease) || releases[0];
-          const version = String(release.tag_name || release.name || '').trim();
-          const installer = (release.assets || []).find(
-            (asset) =>
-              /\.exe$/i.test(asset.name || '') &&
-              !/uninstaller/i.test(asset.name || '') &&
-              Number(asset.size) > 0,
-          );
-          const update = newer(version, APP_VERSION)
+          // Pick the highest eligible version among stable releases; beta and
+          // prerelease tags are opt-in and must never be picked by a stable
+          // default check.
+          let best = null;
+          for (const release of releases) {
+            if (!release || release.draft) continue;
+            const versionText = String(release.tag_name || '').trim();
+            const parsed = parseVersionInfo(versionText);
+            if (!parsed) continue;
+            const prerelease = release.prerelease === true
+              || isPrereleaseVersion(parsed)
+              || PRERELEASE_HINT.test(versionText);
+            if (prerelease && !includeBeta) continue;
+            const installer = (release.assets || []).find(
+              (asset) =>
+                /\.exe$/i.test(asset.name || '') &&
+                !/uninstaller/i.test(asset.name || '') &&
+                Number(asset.size) > 0,
+            );
+            if (!installer) continue;
+            if (!best || compareVersionInfo(parsed, best.parsed) > 0) {
+              best = { release, versionText, parsed, prerelease, installer };
+            }
+          }
+          if (!best) {
+            resolve({ current: APP_VERSION, beta: includeBeta, update: null, download: null });
+            return;
+          }
+          const update = newer(best.versionText, APP_VERSION)
             ? {
-                version,
-                notes: release.body || '',
-                url: release.html_url || '',
-                asset: installer
-                  ? {
-                      name: installer.name,
-                      size: Number(installer.size) || 0,
-                      url: installer.browser_download_url,
-                      digest: installer.digest || '',
-                    }
-                  : null,
+                version: best.versionText,
+                prerelease: best.prerelease,
+                channel: best.prerelease ? 'beta' : 'stable',
+                notes: best.release.body || '',
+                url: best.release.html_url || '',
+                asset: {
+                  name: best.installer.name,
+                  size: Number(best.installer.size) || 0,
+                  url: best.installer.browser_download_url,
+                  digest: best.installer.digest || '',
+                },
               }
             : null;
           if (update) ensureUpdateDownload(update);
           resolve({
             current: APP_VERSION,
-            latest: version,
+            latest: best.versionText,
+            beta: includeBeta,
+            channel: update ? update.channel : (best.prerelease ? 'beta' : 'stable'),
             update,
             download:
               updateDownload && update && updateDownload.version === update.version
@@ -2213,6 +2324,12 @@ ipcMain.handle('tray:balloon', (_event, title, content) => {
   if (tray) tray.displayBalloon({ title: title || '哔哔姬', content: content || '', iconType: 'info' });
 });
 ipcMain.handle('update:check', () => checkUpdate());
+ipcMain.handle('update:get-prefs', () => readUpdatePrefs());
+ipcMain.handle('update:set-prefs', (_event, patch) => {
+  const next = writeUpdatePrefs(patch);
+  broadcast('update:prefs', next);
+  return next;
+});
 ipcMain.handle('update:install', () => {
   const download = updateDownload;
   if (

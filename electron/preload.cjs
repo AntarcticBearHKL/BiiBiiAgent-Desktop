@@ -77,9 +77,12 @@ contextBridge.exposeInMainWorld('biibiagent', {
     check: () => ipcRenderer.invoke('update:check'),
     open: (url) => ipcRenderer.invoke('update:open', url),
     install: () => ipcRenderer.invoke('update:install'),
+    prefs: () => ipcRenderer.invoke('update:get-prefs'),
+    setPrefs: (patch) => ipcRenderer.invoke('update:set-prefs', patch),
     onResult: (callback) => on('update:result', callback),
     onProgress: (callback) => on('update:progress', callback),
     onReady: (callback) => on('update:ready', callback),
+    onPrefs: (callback) => on('update:prefs', callback),
   },
   autostart: {
     set: (enabled) => ipcRenderer.invoke('autostart:set', enabled),

@@ -4,12 +4,12 @@ import { useApp } from '../context';
 import { SettingsRow, Toggle } from '../components/Common';
 import { FEED_TIME_OPTIONS } from '../feedFilter';
 
-const CATEGORIES = ['账户', '外观', '防干扰', '首页', '播放', '快捷键', '系统', '模型接入', '弹幕', '屏蔽', '智能云屏蔽', '优化'];
+const CATEGORIES = ['账户', '外观', '防干扰', '首页', '播放', '快捷键', '系统', '更新', '模型接入', '弹幕', '屏蔽', '智能云屏蔽', '优化'];
 
 const CATEGORY_META: Record<string, string> = {
   账户: '登录与会员', 外观: '主题与玻璃', 防干扰: '精简入口',
   首页: '推荐流筛选', 播放: '画质与解码',
-  快捷键: '播放器按键', 系统: '启动与更新', 模型接入: 'Provider 与模型', 弹幕: '样式与区域', 屏蔽: '关键词与用户',
+  快捷键: '播放器按键', 系统: '启动与窗口', 更新: '正式版与测试版', 模型接入: 'Provider 与模型', 弹幕: '样式与区域', 屏蔽: '关键词与用户',
   智能云屏蔽: 'AI 过滤', 优化: '网络与预取',
 };
 
@@ -44,8 +44,9 @@ export default function SettingsPage() {
   const [sender, setSender] = useState('');
   const [updateState, setUpdateState] = useState('');
   const [updateReady, setUpdateReady] = useState<any>(null);
+  const [updatePrefs, setUpdatePrefs] = useState<{ beta: boolean; auto: boolean }>({ beta: false, auto: true });
   const [theme, setTheme] = useState<0 | 1 | 2>(settings.theme === 2 ? 1 : 0);
-  const [appVersion, setAppVersion] = useState('0.2.1');
+  const [appVersion, setAppVersion] = useState('1.0.0');
   const [providerSummary, setProviderSummary] = useState<any>(null);
 
   useEffect(() => {
@@ -122,38 +123,78 @@ export default function SettingsPage() {
     await saveSettings({ [key]: list } as any);
   };
 
+  const updateChannelLabel = (prerelease: boolean) => (prerelease ? '测试版' : '新版本');
+
   const checkUpdate = async () => {
-    setUpdateState('检查中…');
+    setUpdateState('正在检查更新…');
     try {
       const result = await window.biibiagent.update.check();
+      const info = result?.update || null;
+      const prerelease = !!(info?.prerelease || info?.channel === 'beta' || result?.download?.prerelease);
+      const label = updateChannelLabel(prerelease);
       if (result?.download?.status === 'ready') {
         setUpdateReady(result.download);
-        setUpdateState(`发现 ${result?.update?.version || result?.latest || ''} · 安装包已就绪`);
-      } else if (result?.update) {
-        setUpdateState(`发现 ${result.update.version} · 正在后台下载`);
+        setUpdateState(`发现${label} ${info?.version || result?.latest || ''} · 安装包已就绪`);
+      } else if (info) {
+        setUpdateReady(null);
+        setUpdateState(`发现${label} ${info.version} · 正在后台下载`);
       } else {
+        setUpdateReady(null);
         setUpdateState(`已是最新版本（${result?.current || ''}）`);
       }
     } catch (error: any) {
-      setUpdateState(`检查失败：${error.message}`);
+      setUpdateReady(null);
+      setUpdateState(`检查更新失败：${error.message}`);
+    }
+  };
+
+  const setUpdatePrefsPatch = async (patch: { beta?: boolean; auto?: boolean }) => {
+    try {
+      const next = await window.biibiagent.update.setPrefs?.(patch);
+      const prefs = next
+        ? { beta: next.beta === true, auto: next.auto !== false }
+        : { ...updatePrefs, ...patch };
+      setUpdatePrefs(prefs);
+      if (patch.beta === false && updateReady?.prerelease) {
+        setUpdateReady(null);
+      }
+      if (prefs.auto) {
+        void checkUpdate();
+      } else if (patch.beta === false) {
+        setUpdateReady(null);
+        setUpdateState('');
+      }
+    } catch (error: any) {
+      toast(`保存更新设置失败：${error?.message || error}`, true);
     }
   };
 
   useEffect(() => {
+    let alive = true;
+    window.biibiagent.update.prefs?.().then((prefs: any) => {
+      if (!alive || !prefs) return;
+      setUpdatePrefs({ beta: prefs.beta === true, auto: prefs.auto !== false });
+    }).catch(() => {});
     void checkUpdate();
     const offProgress = window.biibiagent.update.onProgress?.((state: any) => {
       if (state?.status === 'ready') {
         setUpdateReady(state);
-        setUpdateState(`发现 ${state.version} · 安装包已就绪`);
+        setUpdateState(`发现${updateChannelLabel(!!state.prerelease)} ${state.version} · 安装包已就绪`);
       }
     });
     const offReady = window.biibiagent.update.onReady?.((state: any) => {
       setUpdateReady(state);
-      setUpdateState(`发现 ${state.version} · 安装包已就绪`);
+      setUpdateState(`发现${updateChannelLabel(!!state.prerelease)} ${state.version} · 安装包已就绪`);
+    });
+    const offPrefs = window.biibiagent.update.onPrefs?.((prefs: any) => {
+      if (!alive || !prefs) return;
+      setUpdatePrefs({ beta: prefs.beta === true, auto: prefs.auto !== false });
     });
     return () => {
+      alive = false;
       offProgress?.();
       offReady?.();
+      offPrefs?.();
     };
     // The mount check fills the status; the button covers later checks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -365,13 +406,6 @@ export default function SettingsPage() {
                   <option value={2}>退出程序</option>
                 </select>
               </SettingsRow>
-              <SettingsRow name="检查更新" desc={updateState || 'GitHub Release'}>
-                {updateReady ? (
-                  <button className="btn sm primary" onClick={() => window.biibiagent.update.install()}>重启安装</button>
-                ) : (
-                  <button className="btn sm" onClick={checkUpdate}>检查更新</button>
-                )}
-              </SettingsRow>
               <SettingsRow name="Agent 工作区" desc={settings.workspace_dir ? `Agent 唯一可读写目录：${settings.workspace_dir}` : '安装时选择；空值使用文档目录'}>
                 <button className="btn sm" onClick={() => settings.workspace_dir && window.biibiagent.shell.openPath(settings.workspace_dir)}>打开</button>
                 <button className="btn sm" onClick={async () => {
@@ -382,8 +416,27 @@ export default function SettingsPage() {
               <SettingsRow name="数据目录" desc="设置、账号、缓存与下载">
                 <button className="btn sm" onClick={() => window.biibiagent.info().then((info: any) => window.biibiagent.shell.openPath(info.dataRoot))}>打开</button>
               </SettingsRow>
-              <SettingsRow name="版本" desc="Electron + Rust sidecar">
+            </div>
+          ) : null}
+
+          {category === '更新' ? (
+            <div className="card panel">
+              <div className="panel-title">更新</div>
+              <SettingsRow name="当前版本" desc={String(appVersion).includes('-') ? '当前为测试版' : '当前为正式版'}>
                 <span style={{ color: 'var(--text-faint)', fontSize: 12 }}>哔哔姬 {appVersion}</span>
+              </SettingsRow>
+              <SettingsRow name="检查更新" desc={updateState || (updatePrefs.beta ? '检查范围：正式版 + 测试版' : '检查范围：仅正式版')}>
+                {updateReady ? (
+                  <button className="btn sm primary" onClick={() => window.biibiagent.update.install()}>重启安装</button>
+                ) : (
+                  <button className="btn sm" onClick={checkUpdate}>检查更新</button>
+                )}
+              </SettingsRow>
+              <SettingsRow name="下载测试版" desc="包含 Beta / RC 等预发布版本；默认关闭，仅更新正式版">
+                <Toggle on={updatePrefs.beta} onChange={(value) => setUpdatePrefsPatch({ beta: value })} />
+              </SettingsRow>
+              <SettingsRow name="自动更新" desc="启动时自动检查并后台下载可用安装包">
+                <Toggle on={updatePrefs.auto} onChange={(value) => setUpdatePrefsPatch({ auto: value })} />
               </SettingsRow>
             </div>
           ) : null}
