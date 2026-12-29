@@ -7960,8 +7960,20 @@ impl Engine {
                 }
             }
             InputEvent::MouseMove { x, y } => {
+                let next = (x as f32, y as f32);
+                if !self.chrome_shown {
+                    // Ignore mouse-sensor micro jitter / synthetic same-position
+                    // WM_MOUSEMOVE while the controls are hidden. Any real movement
+                    // still wakes the chrome, but a resting mouse no longer makes
+                    // the progress bar reappear on its own.
+                    if let Some((px, py)) = self.pointer {
+                        if (next.0 - px).hypot(next.1 - py) < 4.0 {
+                            return;
+                        }
+                    }
+                }
                 self.note_activity();
-                self.pointer = Some((x as f32, y as f32));
+                self.pointer = Some(next);
                 if self.clip_open {
                     let layout = self.overlay.layout;
                     let geom = clip_page_layout(&layout, self.clip_page_scroll);
