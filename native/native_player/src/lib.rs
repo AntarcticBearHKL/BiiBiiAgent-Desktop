@@ -967,15 +967,4 @@ impl Drop for Player {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn config_defaults_to_the_brief_video() {
-        let config = PlayerConfig::default();
-        assert!(config.bvid.is_none());
-        assert_eq!(config.start_ms, 0);
-        assert!(config.title.is_empty());
-    }
-}

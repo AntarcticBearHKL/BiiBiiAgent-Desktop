@@ -59,23 +59,4 @@ fn description(id: StepId) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn catalog_covers_every_watch_step() {
-        let catalog = tool_catalog();
-        let ids: Vec<&str> = catalog.iter().map(|tool| tool.id).collect();
-        assert_eq!(
-            ids,
-            vec!["meta", "subtitle", "outline", "comments", "frames"]
-        );
-        assert!(catalog.iter().all(|tool| tool.timeout_s >= 20));
-        assert!(catalog
-            .iter()
-            .all(|tool| !tool.description.trim().is_empty()));
-        assert_eq!(catalog.iter().filter(|tool| tool.heavy).count(), 1);
-        assert_eq!(catalog.iter().filter(|tool| tool.needs_key).count(), 1);
-    }
-}

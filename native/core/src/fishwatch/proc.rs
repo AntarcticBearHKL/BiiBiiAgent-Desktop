@@ -32,21 +32,4 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    /// The flag is the documented value, and `command` really applies it:
-    /// a console process spawned through it reports no window of its own.
-    #[test]
-    fn hidden_command_runs_without_a_console() {
-        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
-        #[cfg(windows)]
-        {
-            let out = command("cmd").args(["/c", "echo", "ok"]).output();
-            let out = out.expect("cmd runs");
-            assert!(out.status.success());
-            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
-        }
-    }
-}

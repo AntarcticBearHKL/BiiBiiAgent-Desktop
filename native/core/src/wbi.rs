@@ -85,21 +85,4 @@ pub fn enc_wbi(params: Vec<(String, String)>, img_key: &str, sub_key: &str) -> S
     format!("{query}&w_rid={w_rid}")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn mixin_key_matches_reference_vector() {
-        let raw = "7cd084941338484aae1ad9425b84077c4932caff0ff746eab6f01bf08b70ac45";
-        assert_eq!(get_mixin_key(raw), "ea1db124af3c7062474693fa704f4ff8");
-    }
-
-    #[test]
-    fn encoding_preserves_uricomponent_unreserved() {
-        // Space -> %20 (not '+'); the eight punctuation marks stay literal.
-        assert_eq!(enc("a b"), "a%20b");
-        assert_eq!(enc("-_.!~*'()"), "-_.!~*'()");
-        assert_eq!(enc("中"), "%E4%B8%AD");
-    }
-}

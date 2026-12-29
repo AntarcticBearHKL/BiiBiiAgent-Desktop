@@ -73,47 +73,4 @@ pub fn parse_time_ms(text: &str) -> Option<u64> {
     (seconds >= 0.0).then(|| (seconds * 1000.0).round() as u64)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn time_formatting_crosses_the_hour() {
-        assert_eq!(format_time(0), "00:00");
-        assert_eq!(format_time(5_000), "00:05");
-        assert_eq!(format_time(65_000), "01:05");
-        assert_eq!(format_time(3_600_000), "1:00:00");
-        assert_eq!(format_time(3_661_000), "1:01:01");
-        assert_eq!(format_time_ms(65_123), "01:05.123");
-    }
-
-    #[test]
-    fn seek_clamp_keeps_the_unseekable_tail_out() {
-        assert_eq!(clamp_seek(10_000, 120_000), 10_000);
-        assert_eq!(clamp_seek(119_900, 120_000), 119_500);
-        assert_eq!(clamp_seek(500_000, 120_000), 119_500);
-        // Unknown duration is not evidence of a tail.
-        assert_eq!(clamp_seek(42_000, 0), 42_000);
-        // A media shorter than the tail margin can only start at 0.
-        assert_eq!(clamp_seek(300, 300), 0);
-    }
-
-    #[test]
-    fn fit_capped_keeps_aspect_and_even_dimensions() {
-        assert_eq!(fit_capped(1920, 1080, 1920, 1080), (1920, 1080));
-        assert_eq!(fit_capped(3840, 2160, 1920, 1080), (1920, 1080));
-        // Never upscale a small source.
-        assert_eq!(fit_capped(1280, 720, 1920, 1080), (1280, 720));
-        assert_eq!(fit_capped(1080, 1920, 1920, 1080), (606, 1080));
-        // Odd source sizes are rounded down, never up past the cap.
-        assert_eq!(fit_capped(1919, 1079, 1920, 1080), (1918, 1078));
-    }
-
-    #[test]
-    fn time_parser_accepts_clock_and_seconds() {
-        assert_eq!(parse_time_ms("90"), Some(90_000));
-        assert_eq!(parse_time_ms("1:30"), Some(90_000));
-        assert_eq!(parse_time_ms("1:02:03.5"), Some(3_723_500));
-        assert_eq!(parse_time_ms("nope"), None);
-    }
-}

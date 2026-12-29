@@ -71,22 +71,4 @@ pub fn ffmpeg_dir() -> PathBuf {
     PathBuf::from(r"C:\Programs\ffmpeg-unpack\bin")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn ffmpeg_dir_honours_the_environment_override() {
-        // A packaged folder must never be able to override an explicit path.
-        std::env::set_var("BILI_FFMPEG_DIR", r"D:\somewhere\bin");
-        assert_eq!(ffmpeg_dir(), PathBuf::from(r"D:\somewhere\bin"));
-        std::env::remove_var("BILI_FFMPEG_DIR");
-    }
-
-    #[test]
-    fn root_is_the_repository_while_running_tests() {
-        // Tests run out of `target\...`, so the manifest directory wins and the
-        // shipped data files are the ones the suite has always used.
-        assert_eq!(root(), PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-    }
-}

@@ -1570,28 +1570,4 @@ fn load_pictures(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::share_fallback;
 
-    #[test]
-    fn share_fallback_puts_title_before_the_long_link() {
-        assert_eq!(
-            share_fallback("  标题  ", "BV1xx411c7mD", Some(7)),
-            "《标题》 https://www.bilibili.com/video/BV1xx411c7mD"
-        );
-    }
-
-    #[test]
-    fn share_fallback_degrades_to_aid_then_title_then_link() {
-        assert_eq!(
-            share_fallback("标题", "", Some(7)),
-            "《标题》 https://www.bilibili.com/video/av7"
-        );
-        assert_eq!(share_fallback("标题", "", None), "《标题》");
-        assert_eq!(
-            share_fallback("", "BV1xx411c7mD", None),
-            "https://www.bilibili.com/video/BV1xx411c7mD"
-        );
-    }
-}

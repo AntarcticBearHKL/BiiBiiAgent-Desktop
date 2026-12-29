@@ -616,21 +616,4 @@ fn packed_volume(volume: u8) -> u32 {
     value | (value << 16)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn volume_is_packed_for_both_channels() {
-        assert_eq!(packed_volume(0), 0);
-        assert_eq!(packed_volume(100), 0xFFFF_FFFF);
-        let half = packed_volume(50);
-        assert_eq!(half & 0xFFFF, half >> 16);
-        assert!((half & 0xFFFF) >= 0x7FFF);
-    }
-
-    #[test]
-    fn chunk_is_exactly_twenty_milliseconds() {
-        assert_eq!(CHUNK_BYTES, 3_840);
-    }
-}

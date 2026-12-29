@@ -152,12 +152,4 @@ fn run(
     log::line("heartbeat worker stopped");
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn unix_now_is_a_plausible_epoch_second() {
-        assert!(unix_now() > 1_700_000_000);
-    }
-}

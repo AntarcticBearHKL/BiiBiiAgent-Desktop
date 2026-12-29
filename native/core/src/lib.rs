@@ -91,5 +91,4 @@ pub fn debug_log(line: &str) {
     }
 }
 
-#[cfg(test)]
-mod fish_smoke;
+

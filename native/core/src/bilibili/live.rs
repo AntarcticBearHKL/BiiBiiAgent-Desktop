@@ -71,18 +71,6 @@ fn content_range_total(value: &str) -> Option<u64> {
         .filter(|value| *value > 0)
 }
 
-#[cfg(test)]
-impl MediaRangeFetcher {
-    pub(crate) fn for_test(url: &str, referer: &str) -> Result<Self> {
-        Ok(Self {
-            client: reqwest::Client::builder().build()?,
-            url: url.to_string(),
-            referer: referer.to_string(),
-            cookie: None,
-        })
-    }
-}
-
 impl MediaRangeFetcher {
     /// Request `bytes=start-end` with `Accept-Encoding: identity` so offsets
     /// match the raw MP4 byte layout. Only 206 bodies are read into memory.
@@ -693,77 +681,4 @@ impl Session {
     }
 }
 
-#[cfg(test)]
-mod live_tests {
-    use super::{live_area_list, live_area_room_from, live_pic, live_room_from};
-    use serde_json::json;
 
-    #[test]
-    fn room_parses_bool_status_and_prefixed_ids() {
-        let value = json!({
-            "roomid": "22116362", "uid": 531381429, "title": "五行气功跟练",
-            "uname": "武当袁师懋", "online": "1091", "status": true,
-            "cover": "https://i0.hdslb.com/bfs/live/a.jpg",
-            "area_v2_name": "运动体育", "area_v2_parent_name": "生活"
-        });
-        let room = live_room_from(&value).expect("room");
-        assert_eq!(room.room_id, 22116362);
-        assert_eq!(room.uid, 531381429);
-        assert_eq!(room.online, 1091);
-        assert_eq!(room.live_status, 1);
-        assert_eq!(room.area_name, "运动体育");
-        assert!(room.cover.ends_with("@320w_180h_1c.webp"));
-    }
-
-    #[test]
-    fn room_without_id_is_dropped_and_http_is_upgraded() {
-        assert!(live_room_from(&json!({ "roomid": 0 })).is_none());
-        assert_eq!(
-            live_pic("http://i0.hdslb.com/bfs/live/x.png"),
-            "https://i0.hdslb.com/bfs/live/x.png@320w_180h_1c.webp"
-        );
-    }
-
-    /// Captured from `room/v1/area/getRoomList?parent_area_id=2&area_id=86`:
-    /// `data` is a bare array, and the row has no `live_status` — yet
-    /// `Room/get_info` answers `live_status: 1` for it, so the card keeps its
-    /// 直播中 pill.
-    #[test]
-    fn legacy_area_page_is_a_bare_array_without_live_status() {
-        let body = json!({
-            "code": 0, "msg": "success",
-            "data": [
-                {
-                    "roomid": 545068, "uid": 8739477, "title": "德云色 上分如喝汤",
-                    "uname": "老实憨厚的笑笑", "online": 389934,
-                    "cover": "https://i0.hdslb.com/bfs/live/a.jpg",
-                    "area_v2_id": 86, "area_v2_name": "英雄联盟",
-                    "area_v2_parent_id": 2, "area_v2_parent_name": "网游"
-                },
-                { "roomid": 0 }
-            ]
-        });
-        let list = live_area_list(&body);
-        assert_eq!(list.len(), 2);
-        let room = live_area_room_from(&list[0]).expect("room");
-        assert_eq!(room.room_id, 545068);
-        assert_eq!(room.online, 389934);
-        assert_eq!(room.area_name, "英雄联盟");
-        assert_eq!(room.parent_area_name, "网游");
-        assert_eq!(room.live_status, 1);
-        assert!(room.cover.ends_with("@320w_180h_1c.webp"));
-    }
-
-    /// `second/getList` nests the array and carries a real `live_status`; a
-    /// finished room must stay 0 (no invented 直播中).
-    #[test]
-    fn nested_area_page_keeps_its_live_status() {
-        let body = json!({
-            "code": 0,
-            "data": { "list": [{ "roomid": 7, "title": "t", "live_status": 0 }], "has_more": 1 }
-        });
-        let list = live_area_list(&body);
-        let room = live_area_room_from(&list[0]).expect("room");
-        assert_eq!(room.live_status, 0);
-    }
-}

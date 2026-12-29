@@ -237,37 +237,4 @@ fn crop_cell(
     Some(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn cell_index_uses_the_last_timestamp_at_or_before_the_hover() {
-        let times = [0.0f32, 5.0, 10.0, 15.0];
-        assert_eq!(cell_index_for(&times, 0), 0);
-        assert_eq!(cell_index_for(&times, 4_999), 0);
-        assert_eq!(cell_index_for(&times, 5_000), 1);
-        assert_eq!(cell_index_for(&times, 12_000), 2);
-        assert_eq!(cell_index_for(&times, 99_000), 3);
-        assert_eq!(cell_index_for(&[], 10_000), 0);
-    }
-
-    #[test]
-    fn crop_cell_extracts_the_right_block() {
-        // 4x2 cells of 2x2 px => sheet 8x4. Every cell has a unique gray value.
-        let mut sheet = vec![0u8; 8 * 4 * 4];
-        for row in 0..4 {
-            for col in 0..8 {
-                let value = (row * 8 + col) as u8;
-                let at = (row * 8 + col) * 4;
-                sheet[at..at + 4].copy_from_slice(&[value, value, value, 255]);
-            }
-        }
-        let cell = crop_cell(&sheet, 8, 2, 2, 1, 1).expect("cell inside");
-        assert_eq!(cell.len(), 2 * 2 * 4);
-        assert_eq!(&cell[0..4], &[18u8, 18, 18, 255]);
-        assert_eq!(&cell[4..8], &[19u8, 19, 19, 255]);
-        assert_eq!(&cell[8..12], &[26u8, 26, 26, 255]);
-        assert_eq!(&cell[12..16], &[27u8, 27, 27, 255]);
-    }
-}

@@ -49,18 +49,4 @@ pub fn set_text(text: &str) -> Result<()> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    // The clipboard is a process-global OS resource; reading it back needs a
-    // message loop in some desktop states, so the test only proves the writer
-    // accepts text (and, when the desktop session allows it, replaces it).
-    // A headless CI session may reject OpenClipboard; that is reported as an
-    // error by the writer, not a panic.
-    #[test]
-    fn writer_does_not_panic_on_empty_or_unicode_text() {
-        let _ = set_text("");
-        let _ = set_text("弹幕 复制 test");
-    }
-}

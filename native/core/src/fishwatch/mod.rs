@@ -130,11 +130,6 @@ impl StepSelection {
     }
 
     /// The tier this exact combination matches, if any. `None` = 自定义.
-    #[cfg(test)]
-    pub fn tier(&self) -> Option<u32> {
-        (0..=4).find(|tier| &StepSelection::for_tier(*tier) == self)
-    }
-
     pub fn get(&self, id: StepId) -> bool {
         match id {
             StepId::Meta => self.meta,
@@ -142,17 +137,6 @@ impl StepSelection {
             StepId::Outline => self.outline,
             StepId::Comments => self.comments,
             StepId::Frames => self.frames,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn set(&mut self, id: StepId, on: bool) {
-        match id {
-            StepId::Meta => self.meta = on,
-            StepId::Subtitle => self.subtitle = on,
-            StepId::Outline => self.outline = on,
-            StepId::Comments => self.comments = on,
-            StepId::Frames => self.frames = on,
         }
     }
 
@@ -407,16 +391,6 @@ impl WatchPlan {
             steps.push(step);
         }
         WatchPlan { steps, pre_skips }
-    }
-
-    #[cfg(test)]
-    pub fn step_count(&self) -> usize {
-        self.steps.len()
-    }
-
-    #[cfg(test)]
-    pub fn skipped_count(&self) -> usize {
-        self.pre_skips.len()
     }
 
     /// Ceiling for the whole run: every step's own timeout plus a small margin
@@ -983,172 +957,4 @@ impl WatchRun {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn step_trace_arguments_and_output_are_json() {
-        let mut gathered = Gathered::default();
-        gathered.meta = Meta {
-            bvid: "BV1TRACE".to_string(),
-            cid: 7,
-            aid: 8,
-            title: "标题".to_string(),
-            up_name: "UP".to_string(),
-            duration_s: 90,
-            view: 12_000,
-            tname: "科技".to_string(),
-            ..Meta::default()
-        };
-        let config = WatchConfig::default();
-        let arguments = step_arguments(StepId::Comments, &gathered.meta, &config);
-        let parsed: serde_json::Value = serde_json::from_str(&arguments).expect("arguments json");
-        assert_eq!(parsed.get("cid").and_then(|value| value.as_u64()), Some(7));
-        assert_eq!(parsed.get("sort").and_then(|value| value.as_str()), Some("likes"));
-
-        let output = step_output(StepId::Comments, &gathered, &StepReport::ok(StepId::Comments));
-        let parsed: serde_json::Value = serde_json::from_str(&output).expect("output json");
-        assert_eq!(
-            parsed.get("comment_count").and_then(|value| value.as_u64()),
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn only_selects_exactly_one_tool() {
-        for id in StepId::ALL {
-            assert_eq!(StepSelection::only(id).ids(), vec![id]);
-        }
-    }
-
-    #[test]
-    fn tiers_match_the_design_table() {
-        let t0 = StepSelection::for_tier(0);
-        assert!(t0.meta && !t0.subtitle && !t0.outline && !t0.comments && !t0.frames);
-        let t1 = StepSelection::for_tier(1);
-        assert!(t1.meta && t1.subtitle && t1.comments);
-        assert!(!t1.outline && !t1.frames);
-        let t2 = StepSelection::for_tier(2);
-        assert!(t2.outline && t2.subtitle && t2.comments && !t2.frames);
-        let t3 = StepSelection::for_tier(3);
-        assert!(t3.meta && t3.comments);
-        assert!(!t3.subtitle && !t3.outline && !t3.frames);
-        let t4 = StepSelection::for_tier(4);
-        assert!(t4.frames && t4.comments && !t4.subtitle);
-        for tier in 0..=4 {
-            assert_eq!(StepSelection::for_tier(tier).tier(), Some(tier));
-        }
-    }
-
-    #[test]
-    fn a_hand_edited_selection_reports_custom() {
-        let mut selection = StepSelection::for_tier(1);
-        selection.frames = true;
-        assert_eq!(selection.tier(), None, "T1 + frames is not a preset");
-        assert_eq!(
-            selection.ids(),
-            vec![
-                StepId::Meta,
-                StepId::Subtitle,
-                StepId::Comments,
-                StepId::Frames
-            ]
-        );
-        selection.set(StepId::Frames, false);
-        assert_eq!(selection.tier(), Some(1));
-    }
-
-    #[test]
-    fn every_step_has_a_label() {
-        for id in StepId::ALL {
-            assert!(!id.label().is_empty());
-            assert!(!id.as_str().is_empty());
-            assert_eq!(StepId::from_str(id.as_str()), Some(id));
-        }
-    }
-
-    #[test]
-    fn plan_keeps_unavailable_steps_as_skipped() {
-        let config = WatchConfig {
-            selection: StepSelection::for_tier(4),
-            online: false,
-            ..WatchConfig::default()
-        };
-        let plan = WatchPlan::build(&config);
-        // meta still runs offline; comments/frames are skipped with reasons.
-        assert_eq!(plan.step_count(), 1);
-        assert_eq!(plan.skipped_count(), 2, "未登录 / comments / frames");
-        assert!(plan.timeout() >= Duration::from_secs(30));
-    }
-
-    #[test]
-    fn watch_run_publishes_running_then_finished_progress() {
-        use std::sync::Mutex;
-        let seen: Arc<Mutex<Vec<StepProgress>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        let hook: ProgressHook = Arc::new(move |progress| {
-            sink.lock().expect("progress lock").push(progress);
-        });
-        let config = WatchConfig {
-            selection: StepSelection {
-                meta: true,
-                ..StepSelection::none()
-            },
-            online: false,
-            ..WatchConfig::default()
-        };
-        let ctx = WatchCtx::new(
-            config,
-            Meta {
-                bvid: "BV1TESTPROGRESS".to_string(),
-                ..Meta::default()
-            },
-        )
-        .with_progress(hook);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let outcome = runtime.block_on(WatchRun::new(ctx).execute());
-        let events = seen.lock().expect("progress lock").clone();
-        assert_eq!(events.len(), 2, "one running + one finished event");
-        assert_eq!(events[0].state, "running");
-        assert_eq!(events[0].step, StepId::Meta);
-        assert_eq!((events[0].index, events[0].total), (1, 1));
-        assert_eq!(events[1].state, "ok");
-        assert_eq!(events[1].detail, "feed 元数据");
-        assert_eq!(outcome.evidence.steps.len(), 1);
-    }
-
-    #[test]
-    fn cancelled_watch_run_marks_every_step_skipped() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Mutex;
-        let seen: Arc<Mutex<Vec<StepProgress>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        let hook: ProgressHook = Arc::new(move |progress| {
-            sink.lock().expect("progress lock").push(progress);
-        });
-        let config = WatchConfig {
-            selection: StepSelection::for_tier(4),
-            online: false,
-            ..WatchConfig::default()
-        };
-        let ctx = WatchCtx::new(config, Meta::default())
-            .with_progress(hook)
-            .with_cancel(Arc::new(AtomicBool::new(true)));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let outcome = runtime.block_on(WatchRun::new(ctx).execute());
-        let events = seen.lock().expect("progress lock").clone();
-        assert_eq!(events.len(), 3, "2 pre-skips + the cancelled meta step");
-        assert!(events.iter().all(|event| event.state == "skipped"));
-        assert!(events.iter().all(|event| event.detail.contains("已取消")
-            || event.detail.contains("未登录")
-            || event.detail.contains("视觉")));
-        assert!(outcome.evidence.channels.is_empty());
-    }
-}

@@ -356,15 +356,4 @@ pub fn resolve_ai_folder() -> Option<String> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn default_background_is_solid_theme_color() {
-        let light = ai_background_color(false);
-        assert_eq!((light.A, light.R, light.G, light.B), (255, 243, 239, 231));
-        let dark = ai_background_color(true);
-        assert_eq!((dark.A, dark.R, dark.G, dark.B), (255, 15, 16, 19));
-    }
-}

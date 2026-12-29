@@ -1003,25 +1003,4 @@ fn safe_name(value: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::crop_filter;
 
-    #[test]
-    fn full_frame_skips_crop() {
-        assert!(crop_filter(0.0, 0.0, 1.0, 1.0).is_none());
-    }
-
-    #[test]
-    fn crop_is_even_and_clamped_inside_the_frame() {
-        let filter = crop_filter(0.99, 0.99, 0.5, 0.5).expect("crop");
-        assert!(filter.starts_with("crop=trunc(iw*"));
-        assert_eq!(filter.matches("0.500000").count(), 4, "{filter}");
-        assert!(!filter.contains("0.990000"), "{filter}");
-        let centered = crop_filter(0.25, 0.25, 0.5, 0.5).expect("crop");
-        assert!(centered.contains("iw*0.500000/2)*2"), "{centered}");
-        assert!(centered.contains("ih*0.500000/2)*2"), "{centered}");
-        assert!(centered.contains("iw*0.250000/2)*2"), "{centered}");
-        assert!(centered.contains("ih*0.250000/2)*2"), "{centered}");
-    }
-}

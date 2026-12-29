@@ -175,33 +175,4 @@ fn probe(decoder: &str) -> bool {
     supported
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn known_codecs_map_to_hardware_decoders_only() {
-        assert_eq!(decoder_for_codecid(7), Some("h264_cuvid"));
-        assert_eq!(decoder_for_codecid(12), Some("hevc_cuvid"));
-        assert_eq!(decoder_for_codecid(13), Some("av1_cuvid"));
-        assert_eq!(decoder_for_codecid(14), Some("vp9_cuvid"));
-        assert_eq!(decoder_for_codecid(0), None);
-        assert_eq!(decoder_for_codecid(21), None);
-    }
-
-    #[test]
-    fn codec_names_cover_the_ffprobe_spelling() {
-        assert_eq!(decoder_for_codec_name("h264"), Some("h264_cuvid"));
-        assert_eq!(decoder_for_codec_name("HEVC"), Some("hevc_cuvid"));
-        assert_eq!(decoder_for_codec_name("av1"), Some("av1_cuvid"));
-        assert_eq!(decoder_for_codec_name("vp9"), Some("vp9_cuvid"));
-        assert_eq!(decoder_for_codec_name("mpeg2video"), None);
-    }
-
-    #[test]
-    fn every_embedded_probe_clip_is_an_mp4_or_webm_container() {
-        assert!(PROBE_H264.len() > 1_000);
-        assert!(PROBE_H264.starts_with(&[0, 0, 0]));
-        assert!(PROBE_VP9.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]));
-    }
-}

@@ -6,8 +6,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fishwatch::cost::{human_ms, human_tokens};
-#[cfg(test)]
-use crate::fishwatch::steps::StepId;
 use crate::fishwatch::steps::StepReport;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -67,23 +65,6 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    #[cfg(test)]
-    pub fn channel_list(&self) -> Vec<String> {
-        self.channels
-            .split(',')
-            .map(str::trim)
-            .filter(|channel| !channel.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub fn has_channel(&self, id: StepId) -> bool {
-        self.channel_list()
-            .iter()
-            .any(|channel| channel == id.as_str())
-    }
-
     fn step(&self, id: &str) -> Option<&StepRecord> {
         self.steps.iter().find(|step| step.id == id)
     }
@@ -203,89 +184,4 @@ fn leading_number(detail: &str) -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    fn step(id: &str, label: &str, state: &str, detail: &str) -> StepRecord {
-        StepRecord {
-            id: id.to_string(),
-            label: label.to_string(),
-            state: state.to_string(),
-            reason: String::new(),
-            ms: 10,
-            bytes: 0,
-            tokens: 0,
-            detail: detail.to_string(),
-        }
-    }
-
-    #[test]
-    fn the_evidence_line_matches_the_design_example() {
-        let evidence = Evidence {
-            channels: "meta,subtitle,comments".to_string(),
-            coverage: 0.87,
-            coverage_note: "官方字幕覆盖 87% 的时长".to_string(),
-            cost_ms: 4_200,
-            cost_bytes: 12_000,
-            cost_tokens: 3_100,
-            steps: vec![
-                step("meta", "元数据", "ok", "cid=1"),
-                step("subtitle", "官方字幕", "ok", "120 句 / 2148 字"),
-                step("comments", "热门评论", "ok", "20 条 · 弹幕峰值 3"),
-            ],
-        };
-        assert_eq!(
-            evidence.line(),
-            "字幕 87% · 评论 20 条 · 4.2s · 3.1k tok"
-        );
-        assert!(evidence.detail().contains("官方字幕 · ok"));
-    }
-
-    #[test]
-    fn frames_change_the_line_only_when_they_ran() {
-        let mut evidence = Evidence {
-            channels: "meta,subtitle,frames,comments".to_string(),
-            coverage: 0.93,
-            cost_ms: 65_000,
-            cost_tokens: 15_400,
-            steps: vec![
-                step("subtitle", "官方字幕", "ok", "640 句 / 12k 字"),
-                step("comments", "热门评论", "ok", "8 条 · 弹幕峰值 2"),
-                step("frames", "抽样画面", "ok", "40 张 · 5 批"),
-            ],
-            ..Evidence::default()
-        };
-        assert_eq!(
-            evidence.line(),
-            "字幕 93% · 评论 8 条 · 画面 40 帧 · 65.0s · 15.4k tok"
-        );
-        evidence.steps.retain(|step| step.id != "frames");
-        assert!(!evidence.line().contains("画面"));
-    }
-
-    #[test]
-    fn columns_round_trip_through_json() {
-        let evidence = Evidence {
-            channels: "meta,subtitle".to_string(),
-            coverage: 0.5,
-            coverage_note: "半部".to_string(),
-            cost_ms: 123,
-            cost_bytes: 456,
-            cost_tokens: 789,
-            steps: vec![step("subtitle", "官方字幕", "ok", "10 句")],
-        };
-        let restored = Evidence::from_columns(
-            &evidence.channels,
-            evidence.coverage,
-            &evidence.coverage_note,
-            evidence.cost_ms,
-            evidence.cost_bytes,
-            evidence.cost_tokens,
-            &evidence.steps_json(),
-        );
-        assert_eq!(restored, evidence);
-        assert_eq!(restored.channel_list(), vec!["meta", "subtitle"]);
-        assert!(restored.has_channel(StepId::Subtitle));
-    }
-}

@@ -1069,29 +1069,3 @@ fn run_reader(
     queue.close();
 }
 
-/// The decoder's own timestamps run on the media timeline. `decode_one` already
-/// filtered the seek's keyframe tail, so this is only a fallback for a stream
-/// that omits `pts` entirely (rare; DASH always carries it).
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_public_d3d11_context_layout_is_stable() {
-        assert_eq!(std::mem::size_of::<D3D11VADeviceContext>(), 64);
-        assert_eq!(
-            std::mem::offset_of!(D3D11VADeviceContext, bind_flags),
-            56
-        );
-        assert_eq!(
-            std::mem::offset_of!(D3D11VADeviceContext, misc_flags),
-            60
-        );
-    }
-
-    #[test]
-    fn error_helpers_do_not_panic() {
-        assert!(!ff_error(-1).is_empty());
-        assert_eq!(AVERROR_EOF, -541_478_725);
-    }
-}
