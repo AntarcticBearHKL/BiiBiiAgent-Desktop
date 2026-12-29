@@ -73,6 +73,10 @@ contextBridge.exposeInMainWorld('biibiagent', {
     onDanmaku: (callback) => on('player:danmaku', callback),
     onLongPress: (callback) => on('player:longpress', callback),
   },
+  telemetry: {
+    device: (user) => ipcRenderer.invoke('telemetry:device', user),
+    crash: (payload) => ipcRenderer.send('telemetry:crash', payload),
+  },
   update: {
     check: () => ipcRenderer.invoke('update:check'),
     open: (url) => ipcRenderer.invoke('update:open', url),
@@ -115,3 +119,57 @@ contextBridge.exposeInMainWorld('biibiagent', {
     onChanged: (callback) => on('provider:changed', callback),
   },
 });
+
+function sendTelemetryCrash(payload) {
+  try {
+    ipcRenderer.send('telemetry:crash', payload);
+  } catch {
+    /* telemetry must never recurse or break the renderer */
+  }
+}
+
+try {
+  window.addEventListener('error', (event) => {
+    try {
+      const error = event && event.error;
+      const message = (error && (error.message || error.name))
+        ? `${error.name || 'Error'}: ${error.message || ''}`
+        : (event && event.message ? String(event.message) : 'Renderer error');
+      const stack = error && error.stack ? String(error.stack) : message;
+      sendTelemetryCrash({
+        message,
+        stack,
+        extra: {
+          process: 'renderer',
+          source: 'window_error',
+          filename: event && event.filename ? String(event.filename) : '',
+          lineno: event && event.lineno != null ? Number(event.lineno) : 0,
+          colno: event && event.colno != null ? Number(event.colno) : 0,
+        },
+      });
+    } catch {
+      /* ignore */
+    }
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    try {
+      const reason = event ? event.reason : null;
+      const message = reason && reason.message
+        ? `${reason.name || 'Error'}: ${reason.message}`
+        : String(reason == null ? 'Unhandled promise rejection' : reason);
+      const stack = reason && reason.stack ? String(reason.stack) : message;
+      sendTelemetryCrash({
+        message,
+        stack,
+        extra: {
+          process: 'renderer',
+          source: 'unhandled_rejection',
+        },
+      });
+    } catch {
+      /* ignore */
+    }
+  });
+} catch {
+  /* ignore */
+}

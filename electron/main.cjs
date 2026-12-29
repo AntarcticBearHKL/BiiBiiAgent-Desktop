@@ -15,6 +15,7 @@ const net = require('net');
 const { spawn, execFileSync } = require('child_process');
 const https = require('https');
 const updater = require('./updater.cjs');
+const telemetry = require('./telemetry.cjs');
 
 const IS_DEV = !!process.env.BIIBIIAGENT_DEV_URL;
 const ROOT = path.join(__dirname, '..');
@@ -30,6 +31,7 @@ const LOGIN_PARTITION = 'biibiagent-login';
 if (process.env.BIIBIIAGENT_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.BIIBIIAGENT_USER_DATA));
 }
+telemetry.installMainHandlers();
 
 // Local poster clips and stills are played inside the renderer. A file://
 // page cannot load arbitrary media files, so expose the poster folder through
@@ -431,6 +433,17 @@ function startEngine() {
     console.error('[engine]', chunk.trim());
   });
   engineProcess.on('exit', (code) => {
+    if (code !== 0 && !quitting) {
+      try {
+        void telemetry.reportCrash({
+          message: `Native engine exited with code ${code}`,
+          stack: `native engine process exited unexpectedly, exit code ${code}`,
+          extra: { process: 'engine', source: 'engine_exit', exit_code: code },
+        });
+      } catch {
+        /* never block engine cleanup */
+      }
+    }
     engineProcess = null;
     engineReady = false;
     engineStarting = false;
@@ -2324,6 +2337,14 @@ ipcMain.handle('tray:balloon', (_event, title, content) => {
   if (tray) tray.displayBalloon({ title: title || '哔哔姬', content: content || '', iconType: 'info' });
 });
 ipcMain.handle('update:check', () => checkUpdate());
+ipcMain.handle('telemetry:device', (_event, user) => telemetry.reportDevice(user));
+ipcMain.on('telemetry:crash', (_event, payload) => {
+  try {
+    void telemetry.reportCrash(payload);
+  } catch {
+    /* telemetry must never throw */
+  }
+});
 ipcMain.handle('update:get-prefs', () => readUpdatePrefs());
 ipcMain.handle('update:set-prefs', (_event, patch) => {
   const next = writeUpdatePrefs(patch);

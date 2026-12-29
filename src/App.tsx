@@ -159,7 +159,12 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     } catch {
       /* local storage is optional */
     }
-  }, [account]);
+    try {
+      void window.biibiagent.telemetry?.device?.(account.uname || String(account.mid));
+    } catch {
+      /* telemetry must never affect login */
+    }
+  }, [account?.mid, account?.uname]);
 
   useEffect(() => {
     const onChange = () => {

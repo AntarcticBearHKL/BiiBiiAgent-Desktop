@@ -46,7 +46,7 @@ export default function SettingsPage() {
   const [updateReady, setUpdateReady] = useState<any>(null);
   const [updatePrefs, setUpdatePrefs] = useState<{ beta: boolean; auto: boolean }>({ beta: false, auto: true });
   const [theme, setTheme] = useState<0 | 1 | 2>(settings.theme === 2 ? 1 : 0);
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.0.1');
   const [providerSummary, setProviderSummary] = useState<any>(null);
 
   useEffect(() => {
