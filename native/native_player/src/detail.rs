@@ -72,6 +72,23 @@ fn comments_cache_put(key: (i64, bool, String), entry: CachedComments) {
     }
 }
 
+/// Drop cached list/reply pages for one video after a successful post so the
+/// freshly sent comment appears on the immediate reload.
+pub fn invalidate_comment_cache(aid: i64) {
+    if let Some(cache) = COMMENTS_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.retain(|key, _| key.0 != aid);
+        }
+    }
+    if let Some(cache) = REPLIES_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            // Reply cache keys are (aid, root_rpid, page); aid is not part of
+            // the key, so clear the small reply cache when the video changes.
+            guard.clear();
+        }
+    }
+}
+
 fn replies_cache_get(key: &(i64, i64, i64)) -> Option<CachedReplies> {
     let cache = REPLIES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock().ok()?;

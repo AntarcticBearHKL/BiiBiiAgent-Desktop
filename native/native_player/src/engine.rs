@@ -33,7 +33,9 @@ use crate::danmaku::{
     LongPress,
 };
 use crate::decode::{DecodedFrame, FrameData, VideoDecoder, VideoSpec};
-use crate::detail::{CommentData, DetailEvent, DetailRequest};
+use crate::detail::{
+    invalidate_comment_cache, CommentData, CommentReactKind, DetailEvent, DetailRequest,
+};
 use crate::enhance::{EnhanceMode, EnhancePipeline};
 use crate::format::{clamp_seek, format_time};
 use crate::gpu::{
@@ -45,7 +47,8 @@ use crate::log;
 use crate::clip::{self, ClipEvent, ClipMode, ClipWorker};
 use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
-    AudioRowUi, ChoiceRowUi, ClipFocus, CommentEmoteUi, CommentPictureUi, CommentUi,
+    AudioRowUi, ChoiceRowUi, ClipFocus, CommentAction, CommentEmoteUi, CommentHit,
+    CommentPictureUi, CommentUi, ComposerKind, ComposerUi,
     CueLayout, CueUi, DanmakuMenuUi, FavFolderUi, FavPickerUi, ImageData, InfoUi, MediaImageData,
     MediaFrame,
     Layout,
@@ -54,6 +57,7 @@ use crate::overlay::{
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
     TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PRECISION, TB_RELATED,
+    TB_SEND_COMMENT, TB_SEND_DANMAKU,
     TB_SERIES, TB_SETTINGS, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
     clip_page_layout, ClipPageLayout, CLIP_FPS_OPTIONS, CLIP_RESOLUTIONS,
 };
@@ -616,6 +620,10 @@ struct Engine {
     dm_menu_drag: Option<(f32, f32, bool)>,
     /// Armed left long-press (tracker + the comment captured at press time).
     dm_long: Option<(LongPress, DanmakuHit)>,
+    /// Armed left long-press on a sidebar comment/reply: opens 回复/@回复.
+    comment_long: Option<(LongPress, CommentHit)>,
+    /// Comment/reply rpids with a like request currently in flight.
+    comment_like_pending: HashSet<i64>,
     /// `dmid`s with a thumb-up request in flight (duplicate clicks ignored).
     dm_thumb_inflight: HashSet<String>,
     dm_action_tx: Sender<DmActionResult>,
@@ -934,15 +942,20 @@ struct Engine {
     /// the same page while the current video is in its last ten seconds.
     next_page_prefetch: Option<usize>,
     danmaku_popup: bool,
-    /// Text and time-point composer inside the popup.
-    dm_input: String,
-    dm_input_focus: bool,
-    dm_time: String,
-    dm_time_focus: bool,
+    /// Paused centered composer shared by danmaku, comments and replies.
+    composer_kind: Option<ComposerKind>,
+    composer_input: String,
+    composer_time_ms: u64,
+    composer_was_playing: bool,
+    composer_mention: bool,
+    composer_user: String,
+    composer_root: i64,
+    composer_parent: i64,
     dm_send_rx: Option<Receiver<(i64, String)>>,
-    /// Text/time waiting for the in-flight danmaku post, replayed locally on
-    /// success so the user sees it at the chosen time immediately.
+    /// Text/mode/time waiting for the in-flight danmaku post, replayed locally
+    /// on success so the user sees it at the paused timestamp immediately.
     dm_pending: Option<(String, u32, u64)>,
+    comment_send_rx: Option<Receiver<(i64, String)>>,
     info: Option<InfoUi>,
     pages: Vec<PageUi>,
     current_page: usize,
@@ -1557,6 +1570,8 @@ impl Engine {
             dm_menu: None,
             dm_menu_drag: None,
             dm_long: None,
+            comment_long: None,
+            comment_like_pending: HashSet::new(),
             dm_thumb_inflight: HashSet::new(),
             dm_action_tx: dm_action_tx.clone(),
             dm_action_rx,
@@ -1753,12 +1768,17 @@ impl Engine {
             last_queue_next_check: Instant::now(),
             next_page_prefetch: None,
             danmaku_popup: false,
-            dm_input: String::new(),
-            dm_input_focus: false,
-            dm_time: String::new(),
-            dm_time_focus: false,
+            composer_kind: None,
+            composer_input: String::new(),
+            composer_time_ms: 0,
+            composer_was_playing: false,
+            composer_mention: false,
+            composer_user: String::new(),
+            composer_root: 0,
+            composer_parent: 0,
             dm_send_rx: None,
             dm_pending: None,
+            comment_send_rx: None,
             info: Some(InfoUi {
                 title: source_title.clone(),
                 video_id: source_id,
@@ -2591,8 +2611,6 @@ impl Engine {
         self.close_dm_menu();
         self.loop_menu_open = false;
         self.danmaku_popup = false;
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
         self.settings_menu = None;
         self.chrome_shown = true;
         self.hover_preview = None;
@@ -4812,10 +4830,32 @@ impl Engine {
         });
     }
 
-    fn handle_comment_action(&mut self, hit: crate::overlay::CommentHit) {
+    fn handle_comment_action(&mut self, hit: CommentHit) {
         let rpid = hit.rpid;
         match hit.action {
-            crate::overlay::CommentAction::Toggle => {
+            CommentAction::Like => {
+                self.toggle_comment_like(rpid);
+                return;
+            }
+            CommentAction::ReplyTap => {
+                if hit.expand_only {
+                    let mut changed = false;
+                    for comment in self.comments.iter_mut() {
+                        for reply in comment.replies.iter_mut() {
+                            if reply.rpid == rpid && !reply.text_expanded {
+                                reply.text_expanded = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        self.comments_generation = self.comments_generation.wrapping_add(1);
+                        self.ui_dirty = true;
+                    }
+                }
+                return;
+            }
+            CommentAction::Toggle => {
                 let Some(index) = self
                     .comments
                     .iter()
@@ -4823,6 +4863,14 @@ impl Engine {
                 else {
                     return;
                 };
+                // First tap reveals two-line-collapsed text; later taps toggle
+                // the reply thread, exactly like the mobile panel.
+                if hit.expand_only && !self.comments[index].text_expanded {
+                    self.comments[index].text_expanded = true;
+                    self.comments_generation = self.comments_generation.wrapping_add(1);
+                    self.ui_dirty = true;
+                    return;
+                }
                 if self.comments[index].expanded {
                     self.comments[index].expanded = false;
                     self.comments[index].replies_visible = 0;
@@ -4874,6 +4922,50 @@ impl Engine {
         }
         self.comments_generation = self.comments_generation.wrapping_add(1);
         self.ui_dirty = true;
+    }
+
+    /// Optimistically toggle a heart on a root comment or reply and reconcile
+    /// with the background reaction result.
+    fn toggle_comment_like(&mut self, rpid: i64) {
+        if rpid <= 0 || !self.comment_like_pending.insert(rpid) {
+            return;
+        }
+        let mut target_liked = None;
+        for comment in self.comments.iter_mut() {
+            if comment.rpid == rpid {
+                let next = !comment.liked;
+                comment.liked = next;
+                comment.likes = if next {
+                    comment.likes.saturating_add(1)
+                } else {
+                    comment.likes.saturating_sub(1)
+                };
+                target_liked = Some(next);
+                break;
+            }
+            if let Some(reply) = comment.replies.iter_mut().find(|reply| reply.rpid == rpid) {
+                let next = !reply.liked;
+                reply.liked = next;
+                reply.likes = if next {
+                    reply.likes.saturating_add(1)
+                } else {
+                    reply.likes.saturating_sub(1)
+                };
+                target_liked = Some(next);
+                break;
+            }
+        }
+        let Some(active) = target_liked else {
+            self.comment_like_pending.remove(&rpid);
+            return;
+        };
+        self.comments_generation = self.comments_generation.wrapping_add(1);
+        self.ui_dirty = true;
+        let _ = self.detail_tx.send(DetailRequest::CommentReact {
+            rpid,
+            kind: CommentReactKind::Like,
+            active,
+        });
     }
 
     fn open_comment_preview(&mut self, rpid: i64, picture_index: usize) {
@@ -5227,9 +5319,50 @@ impl Engine {
                 log::line(&format!("comment replies failed reason={error}"));
                 self.show_toast(&format!("回复加载失败：{error}"), true);
             }
-            DetailEvent::CommentReaction { .. }
-            | DetailEvent::CommentReported { .. }
-            | DetailEvent::CommentDeleted { .. } => {}
+            DetailEvent::CommentReaction {
+                rpid,
+                kind,
+                active,
+                ok,
+                message,
+            } => {
+                self.comment_like_pending.remove(&rpid);
+                if kind == CommentReactKind::Like && !ok {
+                    let revert = !active;
+                    let mut changed = false;
+                    for comment in self.comments.iter_mut() {
+                        if comment.rpid == rpid && comment.liked != revert {
+                            comment.liked = revert;
+                            comment.likes = if revert {
+                                comment.likes.saturating_add(1)
+                            } else {
+                                comment.likes.saturating_sub(1)
+                            };
+                            changed = true;
+                        } else if let Some(reply) =
+                            comment.replies.iter_mut().find(|reply| reply.rpid == rpid)
+                        {
+                            if reply.liked != revert {
+                                reply.liked = revert;
+                                reply.likes = if revert {
+                                    reply.likes.saturating_add(1)
+                                } else {
+                                    reply.likes.saturating_sub(1)
+                                };
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        self.comments_generation = self.comments_generation.wrapping_add(1);
+                        self.ui_dirty = true;
+                    }
+                    if !message.is_empty() {
+                        self.show_toast(&message, true);
+                    }
+                }
+            }
+            DetailEvent::CommentReported { .. } | DetailEvent::CommentDeleted { .. } => {}
             DetailEvent::Avatars(list) => {
                 for (url, image) in list {
                     self.avatars.insert(url.clone(), image.clone());
@@ -6079,6 +6212,7 @@ impl Engine {
             self.poll_pending_wheel_seek();
             self.poll_pending_speed();
             self.poll_danmaku_long_press();
+            self.poll_comment_long_press();
             self.poll_history();
             self.tick_undo();
             let action_result = self.dm_action_rx.try_recv();
@@ -6147,8 +6281,6 @@ impl Engine {
                 match rx.try_recv() {
                     Ok((code, message)) => {
                         if code == 0 {
-                            self.dm_input.clear();
-                            self.dm_time.clear();
                             if let Some((sent, mode, progress)) = self.dm_pending.take() {
                                 let item = DanmakuItem {
                                     progress_ms: progress,
@@ -6163,6 +6295,7 @@ impl Engine {
                                 self.live_danmaku.push(item);
                                 self.redraw_danmaku_now();
                             }
+                            self.close_composer(true);
                         } else {
                             self.dm_pending = None;
                         }
@@ -6175,6 +6308,29 @@ impl Engine {
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         self.dm_pending = None;
                         self.show_toast("发送弹幕失败：后台线程已退出", true);
+                        self.ui_dirty = true;
+                    }
+                }
+            }
+            if let Some(rx) = self.comment_send_rx.take() {
+                match rx.try_recv() {
+                    Ok((code, message)) => {
+                        if code == 0 {
+                            self.close_composer(true);
+                            if self.aid > 0 {
+                                invalidate_comment_cache(self.aid as i64);
+                            }
+                            self.comments_reload_pending = true;
+                            self.request_comments(true);
+                        }
+                        self.show_toast(&message, code != 0);
+                        self.ui_dirty = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.comment_send_rx = Some(rx);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.show_toast("发送评论失败：后台线程已退出", true);
                         self.ui_dirty = true;
                     }
                 }
@@ -7918,25 +8074,17 @@ impl Engine {
                     self.ui_dirty = true;
                     return;
                 }
-                if !self.dm_time_focus && !self.dm_input_focus {
+                let Some(kind) = self.composer_kind else {
                     return;
-                }
+                };
                 let Some(ch) = char::from_u32(code as u32) else {
                     return;
                 };
-                if self.dm_time_focus {
-                    if ch.is_ascii_digit() || ch == ':' {
-                        if self.dm_time.chars().count() < 12 {
-                            self.dm_time.push(ch);
-                            self.ui_dirty = true;
-                        }
-                    }
+                let max_chars = if kind == ComposerKind::Danmaku { 100 } else { 1000 };
+                if ch.is_control() || self.composer_input.chars().count() >= max_chars {
                     return;
                 }
-                if ch.is_control() || self.dm_input.chars().count() >= 100 {
-                    return;
-                }
-                self.dm_input.push(ch);
+                self.composer_input.push(ch);
                 self.ui_dirty = true;
             }
             InputEvent::MouseLeave => {
@@ -8048,6 +8196,11 @@ impl Engine {
                         self.dm_long = None;
                     }
                 }
+                if let Some((press, _)) = self.comment_long.as_mut() {
+                    if !press.moved(x as f32, y as f32, LONG_PRESS_SLOP) {
+                        self.comment_long = None;
+                    }
+                }
                 let layout = self.overlay.layout;
                 if let Some((start_x, start_speed)) = self.speed_drag {
                     self.drag_speed(start_x, start_speed, x as f32);
@@ -8122,6 +8275,12 @@ impl Engine {
                 }
                 if self.audio_fx_drag.take().is_some() {
                     self.save_audio_fx();
+                    return;
+                }
+                if let Some((mut press, hit)) = self.comment_long.take() {
+                    if !press.due(Instant::now(), LONG_PRESS) {
+                        self.handle_comment_action(hit);
+                    }
                     return;
                 }
                 if self.dm_long.take().is_some() {
@@ -8359,6 +8518,28 @@ impl Engine {
         let layout = self.overlay.layout;
         let px = x as f32;
         let py = y as f32;
+        if let Some(kind) = self.composer_kind {
+            self.pointer = Some((px, py));
+            if layout.composer_send.contains(px, py) {
+                if kind == ComposerKind::Danmaku {
+                    self.send_danmaku();
+                } else {
+                    self.send_comment();
+                }
+            } else if layout.composer_cancel.contains(px, py) {
+                self.cancel_composer();
+            } else if kind == ComposerKind::Reply
+                && layout.composer_mention_reply.contains(px, py)
+            {
+                self.set_composer_mention(false);
+            } else if kind == ComposerKind::Reply
+                && layout.composer_mention_at.contains(px, py)
+            {
+                self.set_composer_mention(true);
+            }
+            self.ui_dirty = true;
+            return;
+        }
         if self.clip_open {
             self.pointer = Some((px, py));
             if self.handle_clip_page_click(px, py, &layout) {
@@ -8535,8 +8716,6 @@ impl Engine {
             if layout.loop_btn.contains(px, py) {
                 self.loop_menu_open = !self.loop_menu_open;
                 self.danmaku_popup = false;
-                self.dm_input_focus = false;
-                self.dm_time_focus = false;
                 self.settings_menu = None;
                 self.ui_dirty = true;
                 log::line(&format!(
@@ -8588,6 +8767,10 @@ impl Engine {
         let py = y as f32;
         self.dm_menu_drag = None;
         let layout = self.overlay.layout;
+        if self.composer_kind.is_some() {
+            self.cancel_composer();
+            return;
+        }
         // A right click dismisses the favourite drawer first, then the lane.
         if self.fav_picker.is_some()
             && self.sidebar_open
@@ -8677,6 +8860,39 @@ impl Engine {
         self.block_danmaku_sender(&hit.mid_hash);
     }
 
+    /// Fire the armed comment long-press: open the paused reply composer.
+    fn poll_comment_long_press(&mut self) {
+        let due = self
+            .comment_long
+            .as_mut()
+            .map(|(press, _)| press.active() && press.due(Instant::now(), LONG_PRESS))
+            .unwrap_or(false);
+        if !due {
+            return;
+        }
+        let Some((_, hit)) = self.comment_long.take() else {
+            return;
+        };
+        let target = self.comments.iter().find_map(|comment| {
+            if comment.rpid == hit.rpid {
+                Some((comment.rpid, comment.rpid, comment.user.clone()))
+            } else {
+                comment
+                    .replies
+                    .iter()
+                    .find(|reply| reply.rpid == hit.rpid)
+                    .map(|reply| (comment.rpid, reply.rpid, reply.user.clone()))
+            }
+        });
+        let Some((root, parent, user)) = target else {
+            return;
+        };
+        self.open_composer(ComposerKind::Reply, root, parent, user, false);
+        log::line(&format!(
+            "comment long-press reply root={root} parent={parent}"
+        ));
+    }
+
     fn toolbar_popup_open(&self) -> bool {
         self.danmaku_popup || self.loop_menu_open
     }
@@ -8698,8 +8914,6 @@ impl Engine {
             return;
         }
         self.danmaku_popup = false;
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
         self.loop_menu_open = false;
         self.ui_dirty = true;
         log::line("toolbar popup close");
@@ -8726,6 +8940,12 @@ impl Engine {
             TB_COMMENTS => self.open_sidebar_tab(SidebarTab::Comments),
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
             TB_SETTINGS => self.open_sidebar_tab(SidebarTab::Settings),
+            TB_SEND_DANMAKU => {
+                self.open_composer(ComposerKind::Danmaku, 0, 0, String::new(), false)
+            }
+            TB_SEND_COMMENT => {
+                self.open_composer(ComposerKind::Comment, 0, 0, String::new(), false)
+            }
             _ => {}
         }
     }
@@ -9429,8 +9649,6 @@ impl Engine {
         }
         self.sidebar_open = open;
         self.sidebar_tab = tab;
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
         self.sidebar_scroll = 0.0;
         self.sidebar_scroll_target = 0.0;
         self.settings_menu = None;
@@ -9682,7 +9900,15 @@ impl Engine {
                     }
                 }
                 if let Some(hit) = self.comment_hit_active(x, y, scroll) {
-                    self.handle_comment_action(hit);
+                    if matches!(hit.action, CommentAction::Toggle | CommentAction::ReplyTap) {
+                        // Body press arms the 500 ms long-press reply gesture;
+                        // the short release expands/toggles via LeftUp.
+                        let mut press = LongPress::default();
+                        press.down(Instant::now(), x, y);
+                        self.comment_long = Some((press, hit));
+                    } else {
+                        self.handle_comment_action(hit);
+                    }
                     return true;
                 }
             }
@@ -9808,8 +10034,6 @@ impl Engine {
         if !self.sidebar_open || self.sidebar_tab != SidebarTab::Info {
             self.set_sidebar(true, SidebarTab::Info);
         }
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
         self.fav_picker = Some(FavPickerUi {
             loading: true,
             ..Default::default()
@@ -10491,10 +10715,11 @@ impl Engine {
             self.sidebar_scroll = 0.0;
             self.sidebar_scroll_target = 0.0;
         }
-        self.dm_input.clear();
-        self.dm_time.clear();
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
+        self.clear_composer();
+        self.comment_long = None;
+        self.comment_like_pending.clear();
+        self.dm_send_rx = None;
+        self.comment_send_rx = None;
         self.dm_pending = None;
         self.settings_menu = None;
         self.danmaku.clear();
@@ -10654,10 +10879,11 @@ impl Engine {
             self.sidebar_scroll = 0.0;
             self.sidebar_scroll_target = 0.0;
         }
-        self.dm_input.clear();
-        self.dm_time.clear();
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
+        self.clear_composer();
+        self.comment_long = None;
+        self.comment_like_pending.clear();
+        self.dm_send_rx = None;
+        self.comment_send_rx = None;
         self.dm_pending = None;
         self.restart_heartbeat_for_source();
         self.reset_storyboard();
@@ -12181,9 +12407,156 @@ impl Engine {
         }
     }
 
-    /// Post the text in the 弹幕 popup through the WBI-signed `dm/post` API.
+    fn clear_composer(&mut self) {
+        self.composer_kind = None;
+        self.composer_input.clear();
+        self.composer_time_ms = 0;
+        self.composer_was_playing = false;
+        self.composer_mention = false;
+        self.composer_user.clear();
+        self.composer_root = 0;
+        self.composer_parent = 0;
+    }
+
+    /// Dismiss the paused composer. `resume` continues playback only when the
+    /// video was playing before the modal opened.
+    fn close_composer(&mut self, resume: bool) {
+        let was_playing = self.composer_was_playing;
+        self.clear_composer();
+        self.ui_dirty = true;
+        if resume && was_playing {
+            self.play();
+        }
+    }
+
+    fn cancel_composer(&mut self) {
+        if self.composer_kind.is_none() {
+            return;
+        }
+        if self.dm_send_rx.is_some() || self.comment_send_rx.is_some() {
+            return;
+        }
+        self.close_composer(true);
+    }
+
+    fn open_composer(
+        &mut self,
+        kind: ComposerKind,
+        root: i64,
+        parent: i64,
+        user: String,
+        mention: bool,
+    ) {
+        if self.composer_kind.is_some() {
+            return;
+        }
+        if self.dm_send_rx.is_some() || self.comment_send_rx.is_some() {
+            self.show_toast("正在发送上一条内容…", false);
+            return;
+        }
+        if kind == ComposerKind::Danmaku
+            && self.source.bvid.as_deref().unwrap_or("").trim().is_empty()
+        {
+            self.show_toast("当前来源不支持发送弹幕", true);
+            return;
+        }
+        if kind != ComposerKind::Danmaku && (self.aid == 0 || self.session.is_none()) {
+            self.show_toast("当前来源不支持发送评论", true);
+            return;
+        }
+        let was_playing = self.playing;
+        if was_playing {
+            self.pause();
+        }
+        self.composer_time_ms = self.position_now();
+        self.composer_was_playing = was_playing;
+        self.composer_kind = Some(kind);
+        self.composer_user = user.trim().to_string();
+        self.composer_root = root;
+        self.composer_parent = parent;
+        self.composer_mention = mention;
+        self.composer_input = if mention && !self.composer_user.is_empty() {
+            format!("@{} ", self.composer_user)
+        } else {
+            String::new()
+        };
+        self.danmaku_popup = false;
+        self.loop_menu_open = false;
+        self.settings_menu = None;
+        self.close_dm_menu();
+        self.chrome_shown = true;
+        self.note_activity();
+        self.ui_dirty = true;
+        log::line(&format!(
+            "composer open kind={:?} at_ms={} was_playing={} root={} parent={}",
+            kind, self.composer_time_ms, u8::from(was_playing), root, parent
+        ));
+    }
+
+    fn set_composer_mention(&mut self, mention: bool) {
+        if self.composer_kind != Some(ComposerKind::Reply) || self.composer_mention == mention {
+            return;
+        }
+        self.composer_mention = mention;
+        let prefix = format!("@{} ", self.composer_user.trim());
+        if mention {
+            if !self.composer_input.starts_with(&prefix) {
+                self.composer_input = format!("{}{}", prefix, self.composer_input.trim_start());
+            }
+        } else if self.composer_input.starts_with(&prefix) {
+            self.composer_input = self.composer_input[prefix.len()..].to_string();
+        }
+        self.ui_dirty = true;
+    }
+
+    fn composer_ui(&self) -> Option<ComposerUi> {
+        let kind = self.composer_kind?;
+        let sending = match kind {
+            ComposerKind::Danmaku => self.dm_send_rx.is_some(),
+            _ => self.comment_send_rx.is_some(),
+        };
+        let (title, subtitle, placeholder) = match kind {
+            ComposerKind::Danmaku => (
+                "发送弹幕".to_string(),
+                format!(
+                    "将发送到 {} · 视频已暂停",
+                    crate::format::format_time(self.composer_time_ms)
+                ),
+                "发个弹幕…".to_string(),
+            ),
+            ComposerKind::Comment => (
+                "发送评论".to_string(),
+                "视频已暂停 · 发送成功后会继续播放".to_string(),
+                "说点什么…".to_string(),
+            ),
+            ComposerKind::Reply => (
+                format!("回复 @{}", self.composer_user.trim()),
+                format!(
+                    "{} · 将发布在该评论下",
+                    if self.composer_mention { "@回复" } else { "回复" }
+                ),
+                "回复内容…".to_string(),
+            ),
+        };
+        Some(ComposerUi {
+            kind,
+            title,
+            subtitle,
+            text: self.composer_input.clone(),
+            placeholder,
+            target_user: self.composer_user.clone(),
+            mention: self.composer_mention,
+            sending,
+        })
+    }
+
+    /// Post the composer text at the paused timestamp through the WBI-signed
+    /// `dm/post` API. There is no manual time field anymore.
     fn send_danmaku(&mut self) {
-        let text = self.dm_input.trim().to_string();
+        if self.composer_kind != Some(ComposerKind::Danmaku) {
+            return;
+        }
+        let text = self.composer_input.trim().to_string();
         if text.is_empty() {
             self.show_toast("请输入弹幕内容", true);
             return;
@@ -12200,27 +12573,12 @@ impl Engine {
             self.show_toast("当前来源不支持发送弹幕", true);
             return;
         };
-        let progress = if self.dm_time.trim().is_empty() {
-            self.position_now()
-        } else {
-            match crate::format::parse_time_ms(&self.dm_time) {
-                Some(ms) if self.duration_ms == 0 || ms <= self.duration_ms => ms,
-                Some(_) => {
-                    self.show_toast("弹幕时间超出了视频时长", true);
-                    return;
-                }
-                None => {
-                    self.show_toast("弹幕时间格式不对，可输入 83 或 1:23", true);
-                    return;
-                }
-            }
-        };
+        let progress = self.composer_time_ms;
         let (tx, rx) = mpsc::channel();
         self.dm_send_rx = Some(rx);
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
         self.dm_pending = Some((text.clone(), 1, progress));
         self.show_toast("正在发送弹幕…", false);
+        self.ui_dirty = true;
         let _ = std::thread::Builder::new()
             .name("player-dm-send".into())
             .spawn(move || {
@@ -12244,26 +12602,66 @@ impl Engine {
             });
     }
 
-    /// Pick one local image/GIF and upload it for the next comment. The upload
-    /// runs beside the player; the reply itself is only sent after this
-    /// completes so the composer never posts a comment before its picture.
+    fn send_comment(&mut self) {
+        let Some(kind) = self.composer_kind else {
+            return;
+        };
+        if kind == ComposerKind::Danmaku {
+            return;
+        }
+        if self.comment_send_rx.is_some() {
+            self.show_toast("正在发送上一条评论…", false);
+            return;
+        }
+        let mut message = self.composer_input.trim().to_string();
+        if kind == ComposerKind::Reply && self.composer_mention {
+            let prefix = format!("@{}", self.composer_user.trim());
+            if !message.starts_with(&prefix) {
+                message = format!("{prefix} {message}");
+            }
+        }
+        if message.trim().is_empty() {
+            self.show_toast("请输入评论内容", true);
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.show_toast("请先登录后再发送评论", true);
+            return;
+        };
+        let aid = self.aid as i64;
+        if aid <= 0 {
+            self.show_toast("当前来源不支持发送评论", true);
+            return;
+        }
+        let root = self.composer_root;
+        let parent = self.composer_parent;
+        let (tx, rx) = mpsc::channel();
+        self.comment_send_rx = Some(rx);
+        self.show_toast("正在发送评论…", false);
+        self.ui_dirty = true;
+        let _ = std::thread::Builder::new()
+            .name("player-comment-send".into())
+            .spawn(move || {
+                let result = match biibiagent::bilibili::shared_runtime() {
+                    Some(runtime) => runtime.block_on(session.comment_post(
+                        aid,
+                        &message,
+                        &[],
+                        root,
+                        parent,
+                    )),
+                    None => Err(anyhow::anyhow!("网络运行时不可用")),
+                };
+                let (code, text) = match result {
+                    Ok((0, _)) => (0, "评论已发送".to_string()),
+                    Ok((code, message)) => (code, format!("发送失败 code={code}：{message}")),
+                    Err(error) => (-1, format!("发送失败：{error:#}")),
+                };
+                let _ = tx.send((code, text));
+            });
+    }
+
     fn handle_popup_click(&mut self, x: f32, y: f32, layout: &crate::overlay::Layout) -> bool {
-        if layout.popup_time.contains(x, y) {
-            self.dm_time_focus = true;
-            self.dm_input_focus = false;
-            self.ui_dirty = true;
-            return true;
-        }
-        if layout.popup_text.contains(x, y) {
-            self.dm_input_focus = true;
-            self.dm_time_focus = false;
-            self.ui_dirty = true;
-            return true;
-        }
-        if layout.popup_send.contains(x, y) {
-            self.send_danmaku();
-            return true;
-        }
         if layout.popup_toggle.contains(x, y) {
             self.toggle_danmaku();
             return true;
@@ -12410,32 +12808,25 @@ impl Engine {
             }
             return;
         }
-        if self.dm_time_focus {
+        if let Some(kind) = self.composer_kind {
+            if self.dm_send_rx.is_some() || self.comment_send_rx.is_some() {
+                return;
+            }
             match key {
-                0x1B => {
-                    self.dm_time_focus = false;
+                0x1B => self.cancel_composer(),
+                0x0D => {
+                    if kind == ComposerKind::Danmaku {
+                        self.send_danmaku();
+                    } else {
+                        self.send_comment();
+                    }
                 }
-                0x0D => self.send_danmaku(),
                 0x08 => {
-                    self.dm_time.pop();
+                    self.composer_input.pop();
+                    self.ui_dirty = true;
                 }
                 _ => {}
             }
-            self.ui_dirty = true;
-            return;
-        }
-        if self.dm_input_focus {
-            match key {
-                0x1B => {
-                    self.dm_input_focus = false;
-                }
-                0x0D => self.send_danmaku(),
-                0x08 => {
-                    self.dm_input.pop();
-                }
-                _ => {}
-            }
-            self.ui_dirty = true;
             return;
         }
         if key == 0x1B && self.fav_picker.is_some() {
@@ -12471,8 +12862,6 @@ impl Engine {
                 self.ui_dirty = true;
             } else if self.danmaku_popup {
                 self.danmaku_popup = false;
-                self.dm_input_focus = false;
-                self.dm_time_focus = false;
                 self.ui_dirty = true;
             } else if self.precision_step_open {
                 self.precision_step_open = false;
@@ -13276,11 +13665,7 @@ impl Engine {
             sidebar_tab: self.sidebar_tab,
             sidebar_scroll: self.sidebar_scroll,
             danmaku_popup: self.danmaku_popup,
-            danmaku_input: self.dm_input.clone(),
-            danmaku_input_focus: self.dm_input_focus,
-            danmaku_time: self.dm_time.clone(),
-            danmaku_time_focus: self.dm_time_focus,
-            danmaku_sending: self.dm_send_rx.is_some(),
+            composer: self.composer_ui(),
             dm_menu: self.dm_menu.clone(),
             undo: self.undo.as_ref().map(|_| UndoToastUi {
                 text: format!("已屏蔽该用户 · {} 秒内可撤销", UNDO_MS / 1000),
@@ -14299,6 +14684,7 @@ fn comment_ui(
         replies_loading: false,
         expanded: false,
         replies_visible: 0,
+        text_expanded: false,
         emotes,
         pictures,
     }
@@ -14354,6 +14740,7 @@ fn reply_ui(
         avatar: avatars.get(&data.avatar_url).cloned(),
         emotes,
         pictures,
+        text_expanded: false,
     }
 }
 

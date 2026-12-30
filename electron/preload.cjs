@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('biibiagent', {
   },
   telemetry: {
     device: (user) => ipcRenderer.invoke('telemetry:device', user),
+    heartbeat: (user) => ipcRenderer.invoke('telemetry:heartbeat', user),
     crash: (payload) => ipcRenderer.send('telemetry:crash', payload),
   },
   update: {

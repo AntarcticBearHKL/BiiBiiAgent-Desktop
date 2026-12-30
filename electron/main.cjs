@@ -2345,6 +2345,13 @@ ipcMain.handle('tray:balloon', (_event, title, content) => {
 });
 ipcMain.handle('update:check', () => checkUpdate());
 ipcMain.handle('telemetry:device', (_event, user) => telemetry.reportDevice(user));
+ipcMain.handle('telemetry:heartbeat', (_event, user) => {
+  try {
+    return telemetry.reportHeartbeat(user);
+  } catch {
+    return false;
+  }
+});
 ipcMain.on('telemetry:crash', (_event, payload) => {
   try {
     void telemetry.reportCrash(payload);

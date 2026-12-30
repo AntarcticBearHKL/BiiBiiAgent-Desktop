@@ -160,11 +160,51 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
       /* local storage is optional */
     }
     try {
-      void window.biibiagent.telemetry?.device?.(account.uname || String(account.mid));
+      void window.biibiagent.telemetry?.device?.(String(account.mid));
     } catch {
       /* telemetry must never affect login */
     }
-  }, [account?.mid, account?.uname]);
+  }, [account?.mid]);
+
+  useEffect(() => {
+    const mid = account?.mid;
+    if (!mid) return;
+    const user = String(mid);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const beat = () => {
+      try {
+        void window.biibiagent.telemetry?.heartbeat?.(user);
+      } catch {
+        /* telemetry must never affect the app */
+      }
+    };
+    const start = () => {
+      if (timer !== null) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      beat();
+      timer = setInterval(beat, 60000);
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) stop();
+      else start();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    start();
+    return () => {
+      stop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [account?.mid]);
 
   useEffect(() => {
     const onChange = () => {

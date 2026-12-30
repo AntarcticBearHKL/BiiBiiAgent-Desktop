@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Independent device/crash telemetry for the Bilibili-移动端测试 group.
+ * Independent device/crash telemetry for the bilibili-桌面端测试 group.
  * Only talks to the telemetry worker; never sends cookies, tokens, API keys,
  * chat content or private files. All network/report errors are swallowed and
  * written to a local log only.
@@ -16,7 +16,7 @@ const path = require('path');
 const { app, screen } = require('electron');
 
 const BASE = 'https://midtran.antarcticbearhkl.workers.dev';
-const GROUP_CODE = 'TG-LPYN-GJ49';
+const GROUP_CODE = 'TG-GVNQ-UDQ5';
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_STACK_BYTES = 64 * 1024;
 const MAX_EXTRA_BYTES = 128 * 1024;
@@ -268,13 +268,27 @@ async function postWithOneRetry(pathname, payload) {
 
 function reportDevice(user) {
   try {
-    const name = user == null ? '' : String(user).trim();
-    if (name) lastUser = clip(name, 200);
-    const payload = deviceFields(name || lastUser);
+    const raw = user == null ? '' : String(user);
+    if (raw) lastUser = clip(raw, 200);
+    const payload = deviceFields(raw || lastUser);
     void postWithOneRetry('/telemetry/v1/device', payload).catch(() => {});
     return true;
   } catch (error) {
     logLocal(`device payload error: ${error && error.message ? error.message : error}`);
+    return false;
+  }
+}
+
+function reportHeartbeat(user) {
+  try {
+    const raw = user == null ? '' : String(user);
+    if (raw) lastUser = clip(raw, 200);
+    const payload = deviceFields(raw || lastUser);
+    if (!payload.user) return false;
+    void postWithOneRetry('/telemetry/v1/heartbeat', payload).catch(() => {});
+    return true;
+  } catch (error) {
+    logLocal(`heartbeat payload error: ${error && error.message ? error.message : error}`);
     return false;
   }
 }
@@ -403,6 +417,7 @@ module.exports = {
   GROUP_CODE,
   deviceId,
   reportDevice,
+  reportHeartbeat,
   reportCrash,
   installMainHandlers,
   logLocal,

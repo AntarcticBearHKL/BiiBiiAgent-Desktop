@@ -360,6 +360,8 @@ pub struct ReplyUi {
     pub avatar: Option<ImageData>,
     pub emotes: Vec<CommentEmoteUi>,
     pub pictures: Vec<CommentPictureUi>,
+    /// True after the user taps a collapsed reply to reveal its full text.
+    pub text_expanded: bool,
 }
 
 /// One emote token (`"[笑哭]"`) and its loaded image.
@@ -417,14 +419,20 @@ pub struct CommentUi {
     pub expanded: bool,
     /// Replies shown inline: five on the first tap, five more per 加载更多回复.
     pub replies_visible: usize,
+    /// True after the user taps a collapsed comment to reveal its full text.
+    pub text_expanded: bool,
     pub emotes: Vec<CommentEmoteUi>,
     pub pictures: Vec<CommentPictureUi>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommentAction {
-    /// Expand / collapse the thread.
+    /// Expand collapsed text first; otherwise expand / collapse the thread.
     Toggle,
+    /// Short tap on one reply row: expand collapsed reply text when needed.
+    ReplyTap,
+    /// Toggle a heart on the root comment or reply identified by `rpid`.
+    Like,
     /// Reveal the next five loaded replies, or fetch the next reply page.
     More,
     /// Open one image/GIF attachment in the full-window preview.
@@ -433,9 +441,33 @@ pub enum CommentAction {
 
 #[derive(Clone, Copy, Debug)]
 pub struct CommentHit {
-    /// Root comment for Toggle/More; the picture's owner for Preview.
+    /// Target comment/reply rpid (root rpid for Toggle/More).
     pub rpid: i64,
     pub action: CommentAction,
+    /// The row is currently truncated to two lines, so a short tap should only
+    /// reveal its text instead of toggling the reply thread.
+    pub expand_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ComposerKind {
+    #[default]
+    Danmaku,
+    Comment,
+    Reply,
+}
+
+/// Centered paused send modal shared by danmaku, comments and replies.
+#[derive(Clone, Default)]
+pub struct ComposerUi {
+    pub kind: ComposerKind,
+    pub title: String,
+    pub subtitle: String,
+    pub text: String,
+    pub placeholder: String,
+    pub target_user: String,
+    pub mention: bool,
+    pub sending: bool,
 }
 
 /// One run of plain text or an inline emote inside a wrapped body line.
@@ -444,6 +476,8 @@ struct CommentSpan {
     text: String,
     /// Index into `CommentUi::emotes`; `None` for a text run.
     emote: Option<usize>,
+    /// Inline "展开全文" affordance appended to a collapsed two-line body.
+    expand: bool,
     width: f32,
 }
 
@@ -478,6 +512,11 @@ struct CommentRowLayout {
     body_top: f32,
     body_lines: Vec<CommentLine>,
     body_line_height: f32,
+    body_width: f32,
+    /// Heart hit box in list x / row-relative y coordinates.
+    like_hit: Rect,
+    /// Body was truncated to two lines with an inline 展开全文 suffix.
+    collapsed: bool,
     /// Image thumbnails inside this row, row-relative top and absolute left.
     picture_hits: Vec<(Rect, usize)>,
     /// 加载更多回复 button, row-relative.
@@ -734,9 +773,17 @@ pub struct Layout {
     /// 22px seek band inside the pill.
     pub track: Rect,
     pub loop_btn: Rect,
-    pub toolbar_buttons: [Rect; 10],
-    /// Two-button-wide AI button in its own region between 弹幕 and 视频信息.
+    pub toolbar_buttons: [Rect; 12],
+    /// Two-button-wide AI button in its own region between 发送弹幕 and 发送评论.
     pub ai_btn: Rect,
+    /// Centered send composer modal (danmaku / comment / reply).
+    pub composer_scrim: Rect,
+    pub composer_card: Rect,
+    pub composer_input: Rect,
+    pub composer_mention_reply: Rect,
+    pub composer_mention_at: Rect,
+    pub composer_cancel: Rect,
+    pub composer_send: Rect,
     /// Danmaku / AI separator.
     pub divider3: Rect,
     /// AI / video-info separator.
@@ -811,6 +858,10 @@ pub const TB_RELATED: usize = 6;
 pub const TB_COMMENTS: usize = 7;
 pub const TB_SERIES: usize = 8;
 pub const TB_SETTINGS: usize = 9;
+/// Send-danmaku composer trigger: left of the AI region.
+pub const TB_SEND_DANMAKU: usize = 10;
+/// Send-comment composer trigger: right of the AI region, before 视频信息.
+pub const TB_SEND_COMMENT: usize = 11;
 
 impl Layout {
     pub fn new(
@@ -877,16 +928,13 @@ impl Layout {
         let bar_sep_w = s;
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
-        // Compact row: loop, precision, mute, danmaku | AI | info, related,
-        // comments [, series], settings. The speed button is gone (the
-        // precision panel already includes the speed wheel) and 赛博松树 lives
-        // inside 设置. No performance button, play cell (spacebar), clock
-        // column or volume slider. Single-part videos drop the 选集 cell and
-        // the row tightens around the remaining cells. The AI cell is two
-        // regular buttons wide.
-        let visible_buttons = if has_episodes { 8usize } else { 7usize };
+        // Compact row: loop, precision, mute, danmaku, send-danmaku | AI |
+        // send-comment, info, related, comments [, series], settings. The send
+        // triggers flank the AI region, one on each side. Single-part videos
+        // drop the 选集 cell and tighten the row around the remaining cells.
+        let visible_buttons = if has_episodes { 10usize } else { 9usize };
         let ai_w = bar_cell * 2.0;
-        let regular_gaps = if has_episodes { 7.0 } else { 6.0 };
+        let regular_gaps = if has_episodes { 10.0 } else { 9.0 };
         let bar_content_w = bar_cell * (1.0 + visible_buttons as f32)
             + ai_w
             + bar_gap * regular_gaps
@@ -913,14 +961,17 @@ impl Layout {
             right: toolbar.left + bar_pad_x + bar_cell,
             bottom: row_top + bar_cell,
         };
-        let mut toolbar_buttons = [Rect::default(); 10];
+        let mut toolbar_buttons = [Rect::default(); 12];
         let mut x = loop_btn.right + bar_gap;
         // 设置 follows 评论 (and 选集 when present) directly with no separator;
-        // 赛博松树 is now a row inside 设置.
+        // 赛博松树 is now a row inside 设置. 发送评论 sits immediately after AI,
+        // before 视频信息, and 发送弹幕 closes the left-hand group.
         let order = [
             TB_PRECISION,
             TB_MUTE,
             TB_DANMAKU,
+            TB_SEND_DANMAKU,
+            TB_SEND_COMMENT,
             TB_INFO,
             TB_RELATED,
             TB_COMMENTS,
@@ -932,8 +983,9 @@ impl Layout {
             if index == TB_SERIES && !has_episodes {
                 continue;
             }
-            if index == TB_INFO {
-                // AI has its own separated region between 弹幕 and 视频信息.
+            if index == TB_SEND_COMMENT {
+                // AI has its own separated region with one send trigger on
+                // each side: 发送弹幕 | AI | 发送评论, before 视频信息.
                 ai_btn = Rect {
                     left: x,
                     top: row_top,
@@ -949,7 +1001,7 @@ impl Layout {
                 bottom: row_top + bar_cell,
             };
             let gap = match index {
-                TB_DANMAKU => bar_sep,
+                TB_SEND_DANMAKU => bar_sep,
                 _ => bar_gap,
             };
             x += bar_cell + gap;
@@ -957,9 +1009,9 @@ impl Layout {
         let divider_top = row_top + (bar_cell - 14.0 * s) * 0.5;
         let divider_bottom = row_top + (bar_cell + 14.0 * s) * 0.5;
         let divider3 = Rect {
-            left: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad,
+            left: toolbar_buttons[TB_SEND_DANMAKU].right + bar_sep_pad,
             top: divider_top,
-            right: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad + bar_sep_w,
+            right: toolbar_buttons[TB_SEND_DANMAKU].right + bar_sep_pad + bar_sep_w,
             bottom: divider_bottom,
         };
         let divider4 = Rect {
@@ -1044,8 +1096,9 @@ impl Layout {
             bottom: sidebar_content.top + 62.0 * s,
         };
         let popup_w = (420.0 * s).min((ui_w - 32.0 * s).max(300.0 * s));
-        // 40px title + 44px send row + 8px gap + seven 40px rows + 14px pad.
-        let popup_h = 386.0 * s;
+        // 40px title + seven 40px setting rows + 14px pad. Sending lives in
+        // the toolbar composer now, never inside 弹幕设置.
+        let popup_h = 334.0 * s;
         let popup_bottom = (toolbar.top - 18.0 * s).max(popup_h + 8.0 * s);
         let popup = Rect {
             left: (ui_w - popup_w) * 0.5,
@@ -1054,26 +1107,10 @@ impl Layout {
             bottom: popup_bottom,
         };
         let popup_pad = 16.0 * s;
-        let send_top = popup.top + 40.0 * s;
-        let popup_time = Rect {
-            left: popup.left + popup_pad,
-            top: send_top + 4.0 * s,
-            right: popup.left + popup_pad + 92.0 * s,
-            bottom: send_top + 40.0 * s,
-        };
-        let popup_send = Rect {
-            left: popup.right - popup_pad - 52.0 * s,
-            top: send_top + 4.0 * s,
-            right: popup.right - popup_pad,
-            bottom: send_top + 40.0 * s,
-        };
-        let popup_text = Rect {
-            left: popup_time.right + 8.0 * s,
-            top: send_top + 4.0 * s,
-            right: popup_send.left - 8.0 * s,
-            bottom: send_top + 40.0 * s,
-        };
-        let row_top = send_top + 52.0 * s;
+        let popup_time = Rect::default();
+        let popup_send = Rect::default();
+        let popup_text = Rect::default();
+        let row_top = popup.top + 40.0 * s;
         let row_h = 40.0 * s;
         let control_left = popup.left + 104.0 * s;
         let control_right = popup.right - popup_pad;
@@ -1346,6 +1383,50 @@ impl Layout {
             right: content_right,
             bottom: wheel_top + 106.0 * s,
         };
+        // Centered send composer: title / subtitle / input / optional
+        // 回复·@回复 toggle / cancel + send. The card is centred on the full
+        // window so it reads as one focused modal while the video is paused.
+        let composer_w = (460.0 * s).min((width - 32.0 * s).max(300.0 * s));
+        let composer_h = 288.0 * s;
+        let composer_left = ((width - composer_w) * 0.5).max(8.0 * s);
+        let composer_top = ((height - composer_h) * 0.5).max(8.0 * s);
+        let composer_card = Rect {
+            left: composer_left,
+            top: composer_top,
+            right: composer_left + composer_w,
+            bottom: composer_top + composer_h,
+        };
+        let composer_input = Rect {
+            left: composer_card.left + 20.0 * s,
+            top: composer_card.top + 78.0 * s,
+            right: composer_card.right - 20.0 * s,
+            bottom: composer_card.top + 176.0 * s,
+        };
+        let mention_mid = (composer_card.left + composer_card.right) * 0.5;
+        let composer_mention_reply = Rect {
+            left: composer_card.left + 20.0 * s,
+            top: composer_card.top + 182.0 * s,
+            right: mention_mid - 4.0 * s,
+            bottom: composer_card.top + 220.0 * s,
+        };
+        let composer_mention_at = Rect {
+            left: mention_mid + 4.0 * s,
+            top: composer_card.top + 182.0 * s,
+            right: composer_card.right - 20.0 * s,
+            bottom: composer_card.top + 220.0 * s,
+        };
+        let composer_cancel = Rect {
+            left: composer_card.left + 20.0 * s,
+            top: composer_card.top + 232.0 * s,
+            right: composer_card.left + 108.0 * s,
+            bottom: composer_card.top + 276.0 * s,
+        };
+        let composer_send = Rect {
+            left: composer_card.right - 108.0 * s,
+            top: composer_card.top + 232.0 * s,
+            right: composer_card.right - 20.0 * s,
+            bottom: composer_card.top + 276.0 * s,
+        };
         Self {
             scale: s,
             width,
@@ -1368,6 +1449,13 @@ impl Layout {
             loop_btn,
             toolbar_buttons,
             ai_btn,
+            composer_scrim: stage,
+            composer_card,
+            composer_input,
+            composer_mention_reply,
+            composer_mention_at,
+            composer_cancel,
+            composer_send,
             divider3,
             divider4,
             loop_menu,
@@ -2219,12 +2307,8 @@ pub struct UiModel {
     pub sidebar_tab: SidebarTab,
     pub sidebar_scroll: f32,
     pub danmaku_popup: bool,
-    pub danmaku_input: String,
-    pub danmaku_input_focus: bool,
-    /// Typed time point for the next danmaku (blank = current position).
-    pub danmaku_time: String,
-    pub danmaku_time_focus: bool,
-    pub danmaku_sending: bool,
+    /// Paused centered send composer; none when closed.
+    pub composer: Option<ComposerUi>,
     /// Right-click danmaku menu (null when closed).
     pub dm_menu: Option<DanmakuMenuUi>,
     /// 3 s undo row after blocking a sender.
@@ -2709,7 +2793,7 @@ impl Overlay {
             let panel_border = solid(&render_target, color(255, 255, 255, 0.10))?;
             let chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let hint_band = solid(&render_target, color(6, 8, 12, 0.34))?;
-            let stats_panel = solid(&render_target, color(8, 10, 15, 0.92))?;
+            let stats_panel = solid(&render_target, color(16, 16, 19, 0.94))?;
             let heat = solid(&render_target, color(251, 114, 153, 0.55))?;
             let heat_hot = solid(&render_target, color(251, 114, 153, 0.92))?;
             let cache_fill = solid(&render_target, color(251, 114, 153, 0.30))?;
@@ -2731,9 +2815,9 @@ impl Overlay {
             let danger_soft = solid(&render_target, color(208, 160, 160, 1.0))?;
             let danger_fill = solid(&render_target, color(214, 96, 84, 0.16))?;
             let danger_line = solid(&render_target, color(176, 80, 80, 0.24))?;
-            let window_bg = solid(&render_target, color(15, 16, 19, 1.0))?;
-            let window_bg_light = solid(&render_target, color(243, 239, 231, 1.0))?;
-            let toast_bg = solid(&render_target, color(20, 22, 29, 0.88))?;
+            let window_bg = solid(&render_target, color(16, 16, 19, 1.0))?;
+            let window_bg_light = solid(&render_target, color(255, 255, 255, 1.0))?;
+            let toast_bg = solid(&render_target, color(22, 22, 26, 0.90))?;
             let preview_bg = solid(&render_target, color(6, 7, 10, 1.0))?;
             let sidebar_text = solid(&render_target, color(242, 245, 250, 1.0))?;
             let sidebar_text_dim = solid(&render_target, color(205, 213, 226, 0.78))?;
@@ -3149,56 +3233,56 @@ impl Overlay {
     fn apply_sidebar_theme(&self, light: bool) {
         let colors: [D2D1_COLOR_F; 8] = if light {
             [
-                color(32, 33, 38, 1.0),
-                color(111, 108, 102, 1.0),
-                color(162, 157, 148, 1.0),
-                color(243, 239, 231, 0.96),
-                color(31, 28, 23, 0.10),
-                color(31, 28, 23, 0.055),
-                color(31, 28, 23, 0.08),
-                color(221, 214, 203, 1.0),
+                color(28, 28, 32, 1.0),
+                color(108, 108, 116, 1.0),
+                color(156, 156, 164, 1.0),
+                color(255, 255, 255, 0.96),
+                color(24, 24, 27, 0.10),
+                color(24, 24, 27, 0.055),
+                color(24, 24, 27, 0.08),
+                color(226, 226, 232, 1.0),
             ]
         } else {
             [
-                color(241, 238, 230, 1.0),
-                color(179, 175, 166, 1.0),
-                color(125, 121, 113, 1.0),
-                color(15, 16, 19, 0.96),
+                color(244, 244, 247, 1.0),
+                color(172, 172, 180, 1.0),
+                color(116, 116, 124, 1.0),
+                color(18, 18, 21, 0.96),
                 color(255, 255, 255, 0.09),
                 color(255, 255, 255, 0.06),
                 color(255, 255, 255, 0.08),
-                color(39, 40, 47, 1.0),
+                color(42, 42, 48, 1.0),
             ]
         };
         let chrome = if light {
             [
-                color(250, 248, 244, 0.66), // chrome / player-bar
+                color(255, 255, 255, 0.72), // chrome / player-bar
                 color(255, 255, 255, 0.55), // chrome_soft
-                color(255, 252, 246, 0.80), // panel
-                color(0, 0, 0, 0.12),       // panel_border
-                color(0, 0, 0, 0.063),      // chip
-                color(0, 0, 0, 0.14),       // track
-                color(38, 38, 44, 1.0),     // text
-                color(95, 95, 104, 1.0),    // text_dim
-                color(120, 120, 130, 1.0),  // text_faint
-                color(255, 252, 246, 0.94), // stats_panel
-                color(255, 252, 246, 0.88), // toast_bg
-                color(0, 0, 0, 0.11),       // hover
+                color(255, 255, 255, 0.88), // panel
+                color(0, 0, 0, 0.10),       // panel_border
+                color(0, 0, 0, 0.055),      // chip
+                color(0, 0, 0, 0.12),       // track
+                color(30, 30, 34, 1.0),     // text
+                color(92, 92, 102, 1.0),    // text_dim
+                color(128, 128, 138, 1.0),  // text_faint
+                color(255, 255, 255, 0.96), // stats_panel
+                color(255, 255, 255, 0.92), // toast_bg
+                color(0, 0, 0, 0.09),       // hover
             ]
         } else {
             [
-                color(18, 19, 24, 0.64),
-                color(24, 26, 32, 0.55),
-                color(18, 20, 26, 0.80),
-                color(58, 58, 68, 0.80),
-                color(42, 42, 51, 1.0),
-                color(58, 58, 68, 1.0),
-                color(224, 224, 230, 1.0),
-                color(154, 154, 162, 1.0),
+                color(28, 28, 32, 0.66),
+                color(30, 30, 35, 0.55),
+                color(24, 24, 28, 0.84),
+                color(62, 62, 70, 0.82),
+                color(52, 52, 59, 1.0),
+                color(66, 66, 74, 1.0),
+                color(228, 228, 233, 1.0),
+                color(158, 158, 166, 1.0),
                 color(154, 154, 162, 0.70),
-                color(8, 10, 15, 0.92),
-                color(20, 22, 29, 0.88),
-                color(58, 58, 68, 1.0),
+                color(16, 16, 19, 0.94),
+                color(22, 22, 26, 0.90),
+                color(62, 62, 70, 1.0),
             ]
         };
         unsafe {
@@ -3596,6 +3680,9 @@ impl Overlay {
             }
             if model.stats {
                 self.draw_fps_hud(model, &layout);
+            }
+            if let Some(composer) = &model.composer {
+                self.draw_composer(model, &layout, composer);
             }
 
             if let Some(toast) = &model.toast {
@@ -5334,6 +5421,7 @@ impl Overlay {
                 line.spans.push(CommentSpan {
                     text: String::new(),
                     emote: Some(*index),
+                    expand: false,
                     width: emote_size,
                 });
                 rest = &rest[token.len()..];
@@ -5385,16 +5473,14 @@ impl Overlay {
                     continue;
                 }
             }
-            if let Some(span) = line.spans.last_mut().filter(|span| span.emote.is_none()) {
-                span.text.push(ch);
-                span.width += char_width;
-            } else {
-                line.spans.push(CommentSpan {
-                    text: ch.to_string(),
-                    emote: None,
-                    width: char_width,
-                });
-            }
+            // One span per glyph keeps justify spacing natural and lets the
+            // collapsed two-line state cut/reflow around an inline 展开全文.
+            line.spans.push(CommentSpan {
+                text: ch.to_string(),
+                emote: None,
+                expand: false,
+                width: char_width,
+            });
             line.width += char_width;
         }
         if !line.spans.is_empty() {
@@ -5405,6 +5491,53 @@ impl Overlay {
         }
         let height = lines.len() as f32 * line_height;
         (lines, height)
+    }
+
+    /// Keep a non-expanded body to two lines and append an inline
+    /// “展开全文” at the right edge of line two when the body overflows.
+    fn collapse_comment_lines(
+        &self,
+        lines: Vec<CommentLine>,
+        expanded: bool,
+        width: f32,
+        format: &IDWriteTextFormat,
+        s: f32,
+    ) -> (Vec<CommentLine>, bool) {
+        if expanded || lines.len() <= 2 {
+            return (lines, false);
+        }
+        let available = width.max(1.0);
+        let suffix = "展开全文";
+        let suffix_w = self.text_width(suffix, format).max(1.0);
+        let gap = 10.0 * s;
+        let mut iter = lines.into_iter();
+        let first = iter.next().unwrap_or_default();
+        let second_full = iter.next().unwrap_or_default();
+        let mut second = CommentLine {
+            spans: Vec::new(),
+            width: 0.0,
+        };
+        let limit = (available - suffix_w - gap).max(1.0);
+        for span in second_full.spans {
+            if !second.spans.is_empty() && second.width + span.width > limit + 0.25 {
+                break;
+            }
+            second.width += span.width;
+            second.spans.push(span);
+        }
+        if second.spans.is_empty() {
+            // Extremely large first glyph / emote: keep one unit so the suffix
+            // never floats alone on an empty line.
+            second.width = limit.min(available).max(1.0);
+        }
+        second.spans.push(CommentSpan {
+            text: suffix.to_string(),
+            emote: None,
+            expand: true,
+            width: suffix_w,
+        });
+        second.width = available;
+        (vec![first, second], true)
     }
 
     /// Measure the flat mobile comment rows once per generation. Heights are
@@ -5463,6 +5596,25 @@ impl Overlay {
                 body_lines.clear();
                 body_height = 0.0;
             }
+            let (collapsed_lines, collapsed) = self.collapse_comment_lines(
+                body_lines,
+                comment.text_expanded,
+                root_body_width,
+                &root_format,
+                s,
+            );
+            body_lines = collapsed_lines;
+            body_height = body_lines.len() as f32 * root_line_h;
+            let title_left = content.left + row_pad;
+            let title_w = (content.width() - row_pad * 2.0).max(1.0);
+            let root_unit = title_w * 0.55 / 5.5;
+            let like_left = title_left + title_w * 4.5 / 10.0 + root_unit * 1.4;
+            let like_hit = Rect {
+                left: like_left,
+                top: title_top,
+                right: like_left + root_unit * 1.5,
+                bottom: title_top + title_h,
+            };
             let (strip, strip_h) =
                 self.comment_picture_strip(&comment.pictures, image_width, root_tile_h, gap);
             // Pictures start on the next text line: no extra strip padding, so
@@ -5492,6 +5644,9 @@ impl Overlay {
                 body_top,
                 body_lines,
                 body_line_height: root_line_h,
+                body_width: root_body_width,
+                like_hit,
+                collapsed,
                 picture_hits,
                 more_button: None,
             });
@@ -5515,6 +5670,25 @@ impl Overlay {
                         body_lines.clear();
                         body_height = 0.0;
                     }
+                    let (collapsed_lines, collapsed) = self.collapse_comment_lines(
+                        body_lines,
+                        reply.text_expanded,
+                        reply_body_width,
+                        &reply_format,
+                        s,
+                    );
+                    body_lines = collapsed_lines;
+                    body_height = body_lines.len() as f32 * reply_line_h;
+                    let header_w = (content.width() - reply_left - row_pad).max(1.0);
+                    let reply_unit = header_w / 9.0;
+                    let reply_like_left =
+                        content.left + reply_left + header_w * 5.0 / 9.0 + reply_unit * 1.3;
+                    let like_hit = Rect {
+                        left: reply_like_left,
+                        top: title_top,
+                        right: reply_like_left + reply_unit * 1.3,
+                        bottom: title_top + 28.0 * s,
+                    };
                     let (strip, strip_h) = self.comment_picture_strip(
                         &reply.pictures,
                         reply_body_width,
@@ -5546,6 +5720,9 @@ impl Overlay {
                         body_top,
                         body_lines,
                         body_line_height: reply_line_h,
+                        body_width: reply_body_width,
+                        like_hit,
+                        collapsed,
                         picture_hits,
                         more_button: None,
                     });
@@ -5570,6 +5747,9 @@ impl Overlay {
                         body_top: 31.0 * s,
                         body_lines: Vec::new(),
                         body_line_height: reply_line_h,
+                        body_width: reply_body_width,
+                        like_hit: Rect::default(),
+                        collapsed: false,
                         picture_hits: Vec::new(),
                         more_button: Some(more_button),
                     });
@@ -5705,6 +5885,18 @@ impl Overlay {
             if y < row_top || y > row_top + row.height {
                 continue;
             }
+            let like_rect = Rect {
+                top: row_top + row.like_hit.top,
+                bottom: row_top + row.like_hit.bottom,
+                ..row.like_hit
+            };
+            if row.like_hit.width() > 0.0 && like_rect.contains(x, y) {
+                return Some(CommentHit {
+                    rpid: row.rpid,
+                    action: CommentAction::Like,
+                    expand_only: false,
+                });
+            }
             for (rect, index) in &row.picture_hits {
                 let rect = Rect {
                     top: row_top + rect.top,
@@ -5715,6 +5907,7 @@ impl Overlay {
                     return Some(CommentHit {
                         rpid: row.rpid,
                         action: CommentAction::Preview(*index),
+                        expand_only: false,
                     });
                 }
             }
@@ -5723,6 +5916,7 @@ impl Overlay {
                     return Some(CommentHit {
                         rpid: row.rpid,
                         action: CommentAction::Toggle,
+                        expand_only: row.collapsed,
                     });
                 }
                 CommentRowKind::More(_) => {
@@ -5736,11 +5930,18 @@ impl Overlay {
                             return Some(CommentHit {
                                 rpid: row.rpid,
                                 action: CommentAction::More,
+                                expand_only: false,
                             });
                         }
                     }
                 }
-                CommentRowKind::Reply(_, _) => {}
+                CommentRowKind::Reply(_, _) => {
+                    return Some(CommentHit {
+                        rpid: row.rpid,
+                        action: CommentAction::ReplyTap,
+                        expand_only: row.collapsed,
+                    });
+                }
             }
         }
         None
@@ -5983,8 +6184,16 @@ impl Overlay {
             &comment_count(comment.likes),
             likes,
             &self.comments_metric_format,
-            &self.comments_accent,
-            &self.comments_tertiary,
+            if comment.liked {
+                &self.comments_accent
+            } else {
+                &self.comments_nav
+            },
+            if comment.liked {
+                &self.comments_accent
+            } else {
+                &self.comments_tertiary
+            },
             9.5 * s,
             s,
         );
@@ -6128,8 +6337,16 @@ impl Overlay {
             &comment_count(reply.likes),
             likes,
             &self.comments_reply_metric_format,
-            &self.comments_accent,
-            &self.comments_tertiary,
+            if reply.liked {
+                &self.comments_accent
+            } else {
+                &self.comments_nav
+            },
+            if reply.liked {
+                &self.comments_accent
+            } else {
+                &self.comments_tertiary
+            },
             9.5 * s,
             s,
         );
@@ -6212,10 +6429,33 @@ impl Overlay {
         emotes: &[CommentEmoteUi],
     ) {
         let line_h = row.body_line_height.max(1.0);
+        let last_line = row.body_lines.len().saturating_sub(1);
+        let available = row.body_width.max(1.0);
+        let _ = emote_size;
         for (line_index, line) in row.body_lines.iter().enumerate() {
             let line_y = top + line_index as f32 * line_h;
+            // 两端对齐: every wrapped line except the final paragraph line
+            // spreads its leftover width evenly between glyphs/emotes.
+            let units = line.spans.iter().filter(|span| !span.expand).count();
+            let spacing = if line_index < last_line && units > 1 {
+                ((available - line.width) / (units - 1) as f32).max(0.0)
+            } else {
+                0.0
+            };
             let mut x = left;
             for span in &line.spans {
+                if span.expand {
+                    let sx = left + available - span.width;
+                    self.text(
+                        &span.text,
+                        sx,
+                        line_y,
+                        span.width + 4.0 * s,
+                        format,
+                        &self.comments_secondary,
+                    );
+                    continue;
+                }
                 if let Some(index) = span.emote {
                     if let Some(emote) = emotes.get(index) {
                         let mut drawn = false;
@@ -6250,12 +6490,12 @@ impl Overlay {
                         &span.text,
                         x,
                         line_y,
-                        span.width + 3.0 * s,
+                        span.width + 4.0 * s,
                         format,
                         brush,
                     );
                 }
-                x += span.width;
+                x += span.width + spacing;
             }
         }
     }
@@ -9227,6 +9467,14 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 TB_COMMENTS => model.sidebar_open && model.sidebar_tab == SidebarTab::Comments,
                 TB_SERIES => model.sidebar_open && model.sidebar_tab == SidebarTab::Episodes,
                 TB_SETTINGS => model.sidebar_open && model.sidebar_tab == SidebarTab::Settings,
+                TB_SEND_DANMAKU => matches!(
+                    model.composer.as_ref().map(|composer| composer.kind),
+                    Some(ComposerKind::Danmaku)
+                ),
+                TB_SEND_COMMENT => matches!(
+                    model.composer.as_ref().map(|composer| composer.kind),
+                    Some(ComposerKind::Comment | ComposerKind::Reply)
+                ),
                 TB_CLIP => false,
                 _ => false,
             };
@@ -9256,6 +9504,8 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 TB_COMMENTS => self.icon_comments(cx, cy, s, ink),
                 TB_SERIES => self.icon_series(cx, cy, s, ink),
                 TB_SETTINGS => self.icon_gear(cx, cy, s, ink),
+                TB_SEND_DANMAKU => self.icon_danmaku(cx, cy, s, ink, true),
+                TB_SEND_COMMENT => self.icon_comments(cx, cy, s, ink),
                 TB_CLIP => self.icon_pine(cx, cy, s, ink),
                 _ => {}
             }
@@ -9337,6 +9587,8 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                     TB_COMMENTS => "评论".to_string(),
                     TB_SERIES => "选集".to_string(),
                     TB_SETTINGS => "设置".to_string(),
+                    TB_SEND_DANMAKU => "发送弹幕".to_string(),
+                    TB_SEND_COMMENT => "发送评论".to_string(),
                     TB_CLIP => "赛博松树".to_string(),
                     _ => String::new(),
                 });
@@ -9793,6 +10045,201 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         }
     }
 
+    /// Paused centered composer for danmaku / comments / replies. All sends
+    /// use this one modal; the video stays paused until send succeeds or the
+    /// composer is cancelled.
+    unsafe fn draw_composer(&mut self, model: &UiModel, layout: &Layout, composer: &ComposerUi) {
+        let s = layout.scale;
+        let scrim = if model.light_sidebar {
+            color(10, 12, 18, 0.42)
+        } else {
+            color(0, 0, 0, 0.56)
+        };
+        let restore = if model.light_sidebar {
+            color(255, 255, 255, 0.96)
+        } else {
+            color(16, 16, 19, 0.94)
+        };
+        let _ = self.stats_panel.SetColor(&scrim);
+        self.fill(layout.composer_scrim, &self.stats_panel);
+        let _ = self.stats_panel.SetColor(&restore);
+
+        let card = layout.composer_card;
+        self.draw_home_panel(card, 18.0 * s, card, model.light_sidebar);
+        self.draw_home_panel_stroke(card, 18.0 * s, card, model.light_sidebar, true);
+
+        self.text_box(
+            &composer.title,
+            Rect {
+                left: card.left + 20.0 * s,
+                top: card.top + 18.0 * s,
+                right: card.right - 20.0 * s,
+                bottom: card.top + 46.0 * s,
+            },
+            &self.comments_header_format,
+            &self.sidebar_text,
+            0,
+        );
+        self.text_box(
+            &composer.subtitle,
+            Rect {
+                left: card.left + 20.0 * s,
+                top: card.top + 48.0 * s,
+                right: card.right - 20.0 * s,
+                bottom: card.top + 70.0 * s,
+            },
+            &self.comments_status_format,
+            &self.sidebar_text_dim,
+            0,
+        );
+
+        let input = layout.composer_input;
+        let input_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(input),
+            radiusX: 12.0 * s,
+            radiusY: 12.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&input_round, &self.chip);
+        self.d2d
+            .DrawRoundedRectangle(&input_round, &self.accent, 1.4 * s, None);
+        let max_text_w = (input.width() - 26.0 * s).max(20.0);
+        let placeholder = composer.text.is_empty();
+        let mut display = if placeholder {
+            composer.placeholder.clone()
+        } else {
+            composer.text.clone()
+        };
+        while !display.is_empty()
+            && self.text_width(&display, &self.comments_text_format) > max_text_w
+        {
+            let mut chars = display.chars();
+            chars.next();
+            display = chars.as_str().to_string();
+        }
+        let text_x = input.left + 13.0 * s;
+        let line_y = input.top + 20.0 * s;
+        self.text(
+            &display,
+            text_x,
+            line_y,
+            max_text_w + 4.0 * s,
+            &self.comments_text_format,
+            if placeholder {
+                &self.sidebar_text_faint
+            } else {
+                &self.sidebar_text
+            },
+        );
+        if caret_visible() && !composer.sending {
+            let typed_w = if placeholder {
+                0.0
+            } else {
+                self.text_width(&display, &self.comments_text_format)
+            };
+            let cx = (text_x + typed_w).min(input.right - 12.0 * s);
+            self.fill(
+                Rect {
+                    left: cx,
+                    top: input.top + 16.0 * s,
+                    right: cx + 1.6 * s,
+                    bottom: input.bottom - 16.0 * s,
+                },
+                &self.accent,
+            );
+        }
+
+        if composer.kind == ComposerKind::Reply {
+            for (rect, label, selected) in [
+                (layout.composer_mention_reply, "回复", !composer.mention),
+                (layout.composer_mention_at, "@回复", composer.mention),
+            ] {
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(rect),
+                    radiusX: 10.0 * s,
+                    radiusY: 10.0 * s,
+                };
+                self.d2d.FillRoundedRectangle(
+                    &rounded,
+                    if selected {
+                        &self.accent_blue
+                    } else {
+                        &self.chip
+                    },
+                );
+                self.text_centered(
+                    label,
+                    rect,
+                    &self.comment_body_format,
+                    if selected {
+                        &self.accent_fg
+                    } else {
+                        &self.sidebar_text_dim
+                    },
+                );
+            }
+        } else {
+            let hint = if composer.kind == ComposerKind::Danmaku {
+                "Enter 发送弹幕 · Esc 取消"
+            } else {
+                "Enter 发送评论 · Esc 取消"
+            };
+            self.text_box(
+                hint,
+                Rect {
+                    left: card.left + 20.0 * s,
+                    top: card.top + 184.0 * s,
+                    right: card.right - 20.0 * s,
+                    bottom: card.top + 220.0 * s,
+                },
+                &self.comments_status_format,
+                &self.sidebar_text_faint,
+                0,
+            );
+        }
+
+        let can_send = !composer.text.trim().is_empty() && !composer.sending;
+        for (rect, label, primary) in [
+            (layout.composer_cancel, "取消", false),
+            (
+                layout.composer_send,
+                if composer.sending {
+                    "发送中…"
+                } else if composer.kind == ComposerKind::Danmaku {
+                    "发送弹幕"
+                } else if composer.kind == ComposerKind::Reply {
+                    "回复"
+                } else {
+                    "发送评论"
+                },
+                true,
+            ),
+        ] {
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: to_d2d(rect),
+                radiusX: 11.0 * s,
+                radiusY: 11.0 * s,
+            };
+            let fill = if primary && can_send {
+                &self.accent_blue
+            } else {
+                &self.chip
+            };
+            self.d2d.FillRoundedRectangle(&rounded, fill);
+            self.text_centered(
+                label,
+                rect,
+                &self.comment_body_format,
+                if primary && can_send {
+                    &self.accent_fg
+                } else if primary {
+                    &self.sidebar_text_faint
+                } else {
+                    &self.sidebar_text_dim
+                },
+            );
+        }
+    }
+
     unsafe fn draw_danmaku_popup(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let popup = layout.popup;
@@ -9809,60 +10256,8 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             &self.text,
         );
 
-        // Send row: a direct time point (blank = current playback), the text
-        // and the send button. The time field accepts `83` or `1:23`.
-        let time_placeholder = format!("当前 {}", crate::format::format_time(model.position_ms));
-        let time_text = if model.danmaku_time.is_empty() {
-            time_placeholder.as_str()
-        } else {
-            model.danmaku_time.as_str()
-        };
-        self.popup_input_field(
-            layout.popup_time,
-            time_text,
-            model.danmaku_time.is_empty(),
-            model.danmaku_time_focus,
-            layout,
-        );
-        let text_text = if model.danmaku_input.is_empty() {
-            "发个弹幕…"
-        } else {
-            model.danmaku_input.as_str()
-        };
-        self.popup_input_field(
-            layout.popup_text,
-            text_text,
-            model.danmaku_input.is_empty(),
-            model.danmaku_input_focus,
-            layout,
-        );
-        let send = layout.popup_send;
-        let can_send = !model.danmaku_input.trim().is_empty() && !model.danmaku_sending;
-        let send_round = D2D1_ROUNDED_RECT {
-            rect: to_d2d(send),
-            radiusX: 9.0 * s,
-            radiusY: 9.0 * s,
-        };
-        self.d2d.FillRoundedRectangle(
-            &send_round,
-            if can_send {
-                &self.accent_blue
-            } else {
-                &self.chip
-            },
-        );
-        self.text_centered(
-            if model.danmaku_sending { "发送中" } else { "发送" },
-            send,
-            &self.comment_body_format,
-            if can_send || model.danmaku_sending {
-                &self.text
-            } else {
-                &self.text_faint
-            },
-        );
-
-        // Row 0 follows the same label + control geometry as the rows below:
+        // Sending lives in the toolbar composer now; this popup contains only
+        // danmaku layer settings. Row 0 follows the same label + control geometry as the rows below:
         // the label shares the left column and the switch sits in the right
         // column. The switch has no fill at all — only its border and text
         // colour change with the state.
