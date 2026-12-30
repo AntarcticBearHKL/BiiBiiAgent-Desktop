@@ -578,6 +578,7 @@ struct Engine {
     /// while FFmpeg probes the stream and starts the hardware decoder.
     sessions_rx: Option<Receiver<std::result::Result<OpenedSessions, SessionOpenFailure>>>,
     requested_start_ms: u64,
+    start_paused: bool,
     session: Option<Arc<biibiagent::bilibili::Session>>,
     shared: Arc<SharedState>,
     commands: Receiver<Command>,
@@ -1334,6 +1335,7 @@ impl Engine {
         // card while a worker resolves the real media.
         let loading = source.is_placeholder();
         let requested_start_ms = config.start_ms;
+        let start_paused = config.start_paused;
         let host = config.host.clone();
         let title = format!("哔哔姬 · {}", source.title);
         let external = host.is_some();
@@ -1530,6 +1532,7 @@ impl Engine {
             source_tx,
             sessions_rx: None,
             requested_start_ms,
+            start_paused,
             session,
             shared,
             commands,
@@ -1586,7 +1589,7 @@ impl Engine {
             anchor: None,
             paused_at: start_ms,
             playing: false,
-            requested_play: true,
+            requested_play: !start_paused,
             starting: true,
             first_frame_at: None,
             seek_in_flight: false,
@@ -10448,7 +10451,7 @@ impl Engine {
         self.starting = true;
         self.loading = true;
         self.playing = false;
-        self.requested_play = true;
+        self.requested_play = !config.start_paused;
         self.ended = false;
         self.seek_in_flight = false;
         self.stalled = false;
@@ -10462,6 +10465,7 @@ impl Engine {
         self.audio_master = false;
         self.duration_ms = 0;
         self.requested_start_ms = config.start_ms;
+        self.start_paused = config.start_paused;
         self.session_started = Instant::now();
         self.is_live = config.is_live;
         self.report_history = config.report_history;
@@ -10682,7 +10686,7 @@ impl Engine {
         self.seek_target = start;
         self.anchor = None;
         self.playing = false;
-        self.requested_play = true;
+        self.requested_play = !self.start_paused;
         self.starting = true;
         self.first_frame_at = None;
         self.had_first_frame = false;

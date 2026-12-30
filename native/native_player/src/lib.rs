@@ -204,6 +204,8 @@ pub struct PlayerConfig {
     /// otherwise the highest stream at or below this height). Takes priority
     /// over `quality_qn` when present.
     pub quality_height: Option<u32>,
+    /// Open the source paused at its start/resume position instead of playing.
+    pub start_paused: bool,
     /// When set, create an owned video-only window at this rectangle instead of
     /// the standalone player window with its native UI.
     pub host: Option<PlayerHost>,

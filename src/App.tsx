@@ -392,6 +392,11 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     document.documentElement.style.setProperty('--card', `rgba(${rgb}, ${alpha})`);
     document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings.glass_blur || 0)) * 0.18}px`);
     document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings.backdrop_blur || 0))}px`);
+    try {
+      window.biibiagent?.loginWeb?.setTheme?.(dark ? 'dark' : 'light');
+    } catch {
+      /* optional bridge */
+    }
   }, [settings?.theme, settings?.glass_transparency, settings?.glass_blur, settings?.backdrop_blur]);
 
   useEffect(() => {

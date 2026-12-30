@@ -315,6 +315,9 @@ export default function SettingsPage() {
                   <option value={360}>360P</option>
                 </select>
               </SettingsRow>
+              <SettingsRow name="进入视频自动播放" desc="关闭后，打开视频时停在首帧或上次进度，点击播放后才开始">
+                <Toggle on={settings.player_autoplay !== false} onChange={(value) => saveSettings({ player_autoplay: value })} />
+              </SettingsRow>
               <SettingsRow name="画质增强" desc="0 关闭 / 1 通用 CAS / 2 番剧 Anime4K">
                 <select className="select" value={settings.player_enhance} onChange={(event) => saveSettings({ player_enhance: Number(event.target.value) })}>
                   <option value={0}>关闭</option>

@@ -95,6 +95,10 @@ pub struct Settings {
     /// the downloader and the legacy open path.
     #[serde(default = "default_player_quality_height")]
     pub player_quality_height: u32,
+    /// Start playback automatically when opening a video. When off, the player
+    /// opens paused at the saved position and waits for the play button.
+    #[serde(default = "default_player_autoplay")]
+    pub player_autoplay: bool,
     /// Decode at the source's own resolution (up to 4K) instead of the 1080p
     /// `false` cap. 4K sources look sharpest with this on, but the CPU
     /// NV12→BGRA pass and the frame pipe grow with the picture: on a 6-core
@@ -681,6 +685,11 @@ fn default_player_quality_height() -> u32 {
 
 pub fn normalise_player_quality_height(height: u32) -> u32 {
     height.min(4320)
+}
+
+/// Default: entering a video starts playback immediately.
+fn default_player_autoplay() -> bool {
+    true
 }
 
 /// 背景透明度 default: 45 % see-through. The window tint keeps 55 % alpha
@@ -1445,6 +1454,7 @@ impl Default for Settings {
             blocked_regex: Vec::new(),
             player_quality: default_player_quality(),
             player_quality_height: default_player_quality_height(),
+            player_autoplay: default_player_autoplay(),
             // Decode at 1080p unless the owner explicitly asks for the
             // source's own size: 4K native is a sharpness-for-frame-rate
             // trade on a CPU conversion path.
@@ -1823,6 +1833,7 @@ pub fn load() -> Settings {
         blocked_regex: settings.blocked_regex,
         player_quality: normalise_player_quality(settings.player_quality),
         player_quality_height: normalise_player_quality_height(settings.player_quality_height),
+        player_autoplay: settings.player_autoplay,
         player_native_size: settings.player_native_size,
         // Unknown tiers (a hand-edited file, a build from another branch) load as
         // 关闭 rather than as a tier number the menu cannot name; the removed

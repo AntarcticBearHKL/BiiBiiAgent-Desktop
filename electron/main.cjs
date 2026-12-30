@@ -837,6 +837,9 @@ async function advanceNativePlaylist(record, loopMode) {
       title: next.title || '',
       cover: next.cover || '',
       startMs: 0,
+      // Playlist auto-advance continues the stream the user is already
+      // watching, so it must start even when manual video opens stay paused.
+      autoplay: true,
       // Playlist auto-advance is stream playback, not an explicit open:
       // never write it to the account's Bilibili history.
       reportHistory: false,
@@ -1801,7 +1804,11 @@ app.whenReady().then(async () => {
   }
   try {
     const saved = JSON.parse(fs.readFileSync(path.join(dataRoot(), 'settings.json'), 'utf8'));
-    nativeTheme.themeSource = saved.theme === 2 ? 'dark' : 'light';
+    // The embedded Bilibili login page reads prefers-color-scheme immediately
+    // on load. Start in light mode so the login surface can never flash dark;
+    // the main app reports its own theme back through login:set-theme once the
+    // user has entered the shell.
+    nativeTheme.themeSource = 'light';
     app.setLoginItemSettings({ openAtLogin: !!saved.autostart, path: process.execPath, args: IS_DEV ? [path.join(ROOT, 'electron', 'main.cjs')] : [] });
   } catch {
     /* first run: settings do not exist yet */

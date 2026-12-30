@@ -3394,6 +3394,10 @@ fn config_from_params(
 ) -> PlayerConfig {
     let quality = opt_i64(params, "quality")
         .or_else(|| (settings.player_quality > 0).then_some(settings.player_quality));
+    let autoplay = params
+        .get("autoplay")
+        .and_then(Value::as_bool)
+        .unwrap_or(settings.player_autoplay);
     PlayerConfig {
         bvid: Some(text(params, "bvid")).filter(|value| !value.is_empty()),
         cid: params.get("cid").and_then(Value::as_u64),
@@ -3403,6 +3407,7 @@ fn config_from_params(
         start_ms: unum(params, "startMs"),
         quality_qn: quality,
         quality_height: Some(settings.player_quality_height),
+        start_paused: !autoplay,
         quality_codecid: (settings.codec_pref > 0).then_some(settings.codec_pref as i64),
         audio_index: params
             .get("audioIndex")

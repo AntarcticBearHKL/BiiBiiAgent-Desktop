@@ -9,15 +9,17 @@ import { IconClose, IconMax, IconMin } from './components/Icons';
 import type { Account, Settings } from './types';
 
 function applyTheme(settings: Settings) {
-  const dark = settings.theme === 2;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  // The startup/login surface is intentionally light-only. If the OS or the
+  // saved app theme is dark, Bilibili's passport page otherwise adds its
+  // `bili_dark` class (or follows prefers-color-scheme), leaving a black web
+  // card inside the white login shell.
+  document.documentElement.dataset.theme = 'light';
   const alpha = Math.max(0.58, 0.62 + (1 - Number(settings.glass_transparency || 0) / 100) * 0.36);
-  const rgb = dark ? '38, 40, 46' : '255, 255, 255';
-  document.documentElement.style.setProperty('--card', `rgba(${rgb}, ${alpha})`);
+  document.documentElement.style.setProperty('--card', `rgba(255, 255, 255, ${alpha})`);
   document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings.glass_blur || 0)) * 0.18}px`);
   document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings.backdrop_blur || 0))}px`);
   try {
-    window.biibiagent?.loginWeb?.setTheme?.(dark ? 'dark' : 'light');
+    window.biibiagent?.loginWeb?.setTheme?.('light');
   } catch {
     /* optional bridge */
   }
@@ -122,6 +124,42 @@ const PHONE_LOGIN_URL =
 const PHONE_LOGIN_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
+// Bilibili's H5 passport page decides its palette from `prefers-color-scheme`
+// and its own `ability.currentThemeType` response. Keep the embedded login page
+// light even when Windows or the saved app theme is dark.
+const LOGIN_LIGHT_PAGE_CSS = `
+  :root, html, body { color-scheme: light !important; }
+  html, body { background: #ffffff !important; }
+  html.bili_dark {
+    color-scheme: light !important;
+    --bg1: #ffffff; --bg2: #f6f7f8; --bg3: #f1f2f3;
+    --bg1_float: #ffffff; --bg2_float: #f1f2f3; --bg3_float: #f1f2f3;
+    --text1: #18191c; --text2: #61666d; --text3: #9499a0; --text4: #c9ccd0;
+    --line_light: #f1f2f3; --line_regular: #e3e5e7; --line_bold: #c9ccd0;
+    --Ga0: #f6f7f8; --Ga1: #f1f2f3; --Ga2: #e3e5e7; --Ga3: #c9ccd0;
+    --Ga4: #aeb3b9; --Ga5: #9499a0; --Ga6: #797f87; --Ga7: #61666d;
+    --Ga8: #484c53; --Ga9: #2f3238; --Ga10: #18191c; --Ga11: #ffffff;
+    --Ga12: #f1f2f3; --Ga13: #f1f2f3; --Wh0: #ffffff; --Wh0_s: #ffffff; --Wh0_t: #ffffff;
+    --Ba0: #000000; --Ba0_s: #000000; --Ba0_t: #000000;
+    --Pi1: #ffecf1; --Pi5: #ff6699;
+  }
+  #passport-app, #app { background-color: #ffffff !important; }
+`;
+const LOGIN_LIGHT_PAGE_JS = `(function(){
+  var root = document.documentElement;
+  if (!root) return;
+  function stripDark() {
+    if (root.classList && root.classList.contains('bili_dark')) root.classList.remove('bili_dark');
+  }
+  stripDark();
+  try {
+    if (window.__biibiagentLightObserver) window.__biibiagentLightObserver.disconnect();
+    var observer = new MutationObserver(stripDark);
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    window.__biibiagentLightObserver = observer;
+  } catch (e) {}
+})();`;
+
 /// Bilibili's official mobile passport page, the same page the mobile app
 /// embeds: phone number + SMS code (with password login as a secondary link).
 /// The page handles Geetest and SMS delivery itself; we only watch the login
@@ -165,8 +203,22 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
       if (disposed || shown || revealTimer) return;
       revealTimer = setTimeout(reveal, delay);
     };
+    const forceLightPage = () => {
+      if (disposed) return;
+      try {
+        webview.insertCSS(LOGIN_LIGHT_PAGE_CSS).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+      try {
+        webview.executeJavaScript(LOGIN_LIGHT_PAGE_JS).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    };
     const onLoaded = () => {
       if (disposed) return;
+      forceLightPage();
       if (revealTimer) {
         clearTimeout(revealTimer);
         revealTimer = null;
@@ -192,10 +244,11 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
     };
     const onReady = () => {
       if (disposed) return;
+      forceLightPage();
       try {
         webview
           .insertCSS(`
-            html, body { background: transparent !important; }
+            html, body { background: #ffffff !important; }
             ::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }
             /* Bilibili hides the agreement while any input is focused for
                the mobile keyboard. The desktop card has no keyboard overlay,

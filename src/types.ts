@@ -18,6 +18,7 @@ export interface Settings {
   blocked_regex: string[];
   player_quality: number;
   player_quality_height: number;
+  player_autoplay: boolean;
   player_native_size: boolean;
   player_enhance: number;
   player_mf_decode: boolean;

@@ -76,6 +76,7 @@ export default function PlayerApp() {
   const [options, setOptions] = useState<any>(null);
   const [state, setState] = useState<any>({ open: false, position: 0, duration: 0, playing: false, fps: 0 });
   const [settings, setSettings] = useState<Settings | null>(null);
+  const settingsRef = useRef<Settings | null>(null);
   const [detail, setDetail] = useState<VideoDetail | null>(null);
   const activeCid = Number(options?.cid) || Number(detail?.cid) || 0;
   const [related, setRelated] = useState<FeedVideo[]>([]);
@@ -167,6 +168,7 @@ export default function PlayerApp() {
 
   stateRef.current = state;
   optionsRef.current = options;
+  settingsRef.current = settings;
 
   const saveSettings = useCallback(async (patch: Partial<Settings>) => {
     try {
@@ -191,6 +193,9 @@ export default function PlayerApp() {
     const merged = replace
       ? { ...nextOptions }
       : { ...(optionsRef.current || {}), ...nextOptions };
+    if (nextOptions?.autoplay === undefined) {
+      merged.autoplay = settingsRef.current?.player_autoplay !== false;
+    }
     if (!replace && merged.bvid) {
       await enqueuePlaylist({
         bvid: merged.bvid,
@@ -562,7 +567,7 @@ export default function PlayerApp() {
 
   const reopenAt = useCallback(async (patch: any) => {
     const positionNow = Number(stateRef.current.position || 0);
-    await openPlayer({ ...patch, startMs: positionNow });
+    await openPlayer({ ...patch, startMs: positionNow, autoplay: Boolean(stateRef.current.playing) });
   }, [openPlayer]);
 
   const changeQuality = async (qn: number) => {
@@ -634,12 +639,12 @@ export default function PlayerApp() {
     show('截图已保存到 screenshots 目录');
   };
 
-  const playPlaylistIndex = async (index: number, reportHistory = true) => {
+  const playPlaylistIndex = async (index: number, reportHistory = true, autoplay?: boolean) => {
     const playlist = settings?.playlist || [];
     const item = playlist[index];
     if (!item) return;
     await saveSettings({ playlist_current: index });
-    await openPlayer({ bvid: item.bvid, cid: item.cid || null, aid: item.aid, title: item.title, cover: item.cover, startMs: 0, url: null, audioUrl: null, epId: null, reportHistory });
+    await openPlayer({ bvid: item.bvid, cid: item.cid || null, aid: item.aid, title: item.title, cover: item.cover, startMs: 0, url: null, audioUrl: null, epId: null, reportHistory, ...(autoplay === undefined ? {} : { autoplay }) });
     setShowPlaylist(false);
   };
 
@@ -657,7 +662,7 @@ export default function PlayerApp() {
       : settings?.playlist_random && pool.length
         ? pool[Math.floor(Math.random() * pool.length)]
         : (current + 1) % playlist.length;
-    playPlaylistIndex(next, reportHistory);
+    playPlaylistIndex(next, reportHistory, reportHistory ? undefined : true);
   };
 
   const prevPlaylist = () => {
