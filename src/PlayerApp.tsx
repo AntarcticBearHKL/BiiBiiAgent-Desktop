@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, cover, formatCount, formatDate, formatDuration, formatTime, relativeTime } from './api';
 import { CoverImage } from './components/CoverImage';
+import { ImageViewer } from './components/ImageViewer';
 import { addToPlaylist, enqueuePlaylist, resolvePgcSource } from './player';
 import { useToast } from './hooks';
 import type { Comment, CommentPage, FeedVideo, Settings, VideoDetail } from './types';
@@ -8,6 +9,7 @@ import {
   IconDanmaku, IconDown, IconDownload, IconExitFull, IconFull, IconHeart, IconList,
   IconMax, IconMin, IconMute, IconNext, IconPause, IconPanel, IconPlay, IconPrev,
   IconSettings, IconClose, IconVolume, IconBack, IconCoin, IconStar, IconThumb, IconShare,
+  IconSendDanmaku, IconReplyBubble, IconChevronDown, IconBubble,
 } from './components/Icons';
 
 const SIDE_TABS = ['信息', '选集', '评论', '历史', '性能', '设置'];
@@ -130,6 +132,10 @@ export default function PlayerApp() {
   const [danmakuTime, setDanmakuTime] = useState('');
   const [commentDraft, setCommentDraft] = useState('');
   const [commentSending, setCommentSending] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<{ root: Comment; parent?: Comment } | null>(null);
+  const [viewerImages, setViewerImages] = useState<string[] | null>(null);
+  const [expandedText, setExpandedText] = useState<Record<number, boolean>>({});
+  const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [history, setHistory] = useState<any[]>([]);
   const [danmakuDates, setDanmakuDates] = useState<string[]>([]);
@@ -1035,6 +1041,24 @@ export default function PlayerApp() {
     } catch (error: any) { show(error.message, true); }
   };
 
+  const startReply = (root: Comment, parent?: Comment) => {
+    setReplyTarget({ root, parent });
+    setSidebarOpen(true);
+    setSide(2);
+    setTimeout(() => commentInputRef.current?.focus(), 60);
+  };
+
+  const refreshThread = async (root: Comment) => {
+    if (!detail) return;
+    try {
+      const page = await call<{ replies: Comment[] }>('video.replies', { aid: detail.aid, root: root.rpid, page: 1 });
+      setExpandedReplies((current) => ({ ...current, [root.rpid]: page.replies || [] }));
+      const bump = (row: Comment) => row.rpid === root.rpid ? { ...row, rcount: Number(row.rcount || 0) + 1 } : row;
+      setComments((rows) => rows.map(bump));
+      setCommentTop((row) => (row ? bump(row) : row));
+    } catch { /* keep the sent reply state; reload can be retried by toggling */ }
+  };
+
   const likeComment = async (comment: Comment) => {
     if (!detail) return;
     try {
@@ -1045,21 +1069,45 @@ export default function PlayerApp() {
         : row;
       setComments((rows) => rows.map(patch));
       setCommentTop((row) => (row ? patch(row) : row));
+      setExpandedReplies((map) => {
+        const next: Record<number, Comment[]> = {};
+        for (const key of Object.keys(map)) next[Number(key)] = map[Number(key)].map(patch);
+        return next;
+      });
+      setReplyTarget((target) => {
+        if (!target) return target;
+        return { root: patch(target.root), parent: target.parent ? patch(target.parent) : undefined };
+      });
     } catch (error: any) { show(error.message, true); }
   };
 
   const commentSubmit = async () => {
-    const message = commentDraft.trim();
+    let message = commentDraft.trim();
     if (!message || !detail || commentSending) return;
     setCommentSending(true);
     try {
-      const result = await call<{ code: number; message: string }>('video.comment.post', { aid: detail.aid, message });
-      if (result.code !== 0) throw new Error(result.message || `code=${result.code}`);
-      setCommentDraft('');
-      setDetail((row) => (row ? { ...row, stat_reply: Number(row.stat_reply || 0) + 1 } : row));
-      show('评论已发送');
-      setCommentCursor('');
-      await loadComments(true, commentHot);
+      if (replyTarget) {
+        const { root, parent } = replyTarget;
+        const target = parent || root;
+        const prefix = parent ? `回复 @${parent.user.uname} : ` : '';
+        if (prefix && !message.startsWith(prefix)) message = prefix + message;
+        const result = await call<{ code: number; message: string }>('video.comment.post', {
+          aid: detail.aid, message, root: root.rpid, parent: target.rpid,
+        });
+        if (result.code !== 0) throw new Error(result.message || `code=${result.code}`);
+        setCommentDraft('');
+        setReplyTarget(null);
+        show('回复已发送');
+        await refreshThread(root);
+      } else {
+        const result = await call<{ code: number; message: string }>('video.comment.post', { aid: detail.aid, message });
+        if (result.code !== 0) throw new Error(result.message || `code=${result.code}`);
+        setCommentDraft('');
+        setDetail((row) => (row ? { ...row, stat_reply: Number(row.stat_reply || 0) + 1 } : row));
+        show('评论已发送');
+        setCommentCursor('');
+        await loadComments(true, commentHot);
+      }
     } catch (error: any) { show(error.message, true); }
     finally { setCommentSending(false); }
   };
@@ -1361,9 +1409,9 @@ export default function PlayerApp() {
                     <button className={`chip small ${commentHot ? 'active' : ''}`} onClick={() => { setCommentHot(true); setComments([]); setCommentTop(null); setCommentCursor(''); loadComments(true, true); }}>热门</button>
                     <button className={`chip small ${!commentHot ? 'active' : ''}`} onClick={() => { setCommentHot(false); setComments([]); setCommentTop(null); setCommentCursor(''); loadComments(true, false); }}>最新</button>
                   </div>
-                  {commentTop && (commentTop.message || commentTop.user?.uname) ? <SideComment comment={commentTop} pinned replies={expandedReplies[commentTop.rpid]} onLike={likeComment} onReplies={openReplies} /> : null}
+                  {commentTop && (commentTop.message || commentTop.user?.uname) ? <SideComment comment={commentTop} pinned replies={expandedReplies[commentTop.rpid]} onLike={likeComment} onReplies={openReplies} onReply={startReply} onViewImages={setViewerImages} expandedText={expandedText} onToggleText={(rpid) => setExpandedText((s) => ({ ...s, [rpid]: !s[rpid] }))} /> : null}
                   {comments.map((comment) => (
-                    <SideComment key={comment.rpid} comment={comment} replies={expandedReplies[comment.rpid]} onLike={likeComment} onReplies={openReplies} />
+                    <SideComment key={comment.rpid} comment={comment} replies={expandedReplies[comment.rpid]} onLike={likeComment} onReplies={openReplies} onReply={startReply} onViewImages={setViewerImages} expandedText={expandedText} onToggleText={(rpid) => setExpandedText((s) => ({ ...s, [rpid]: !s[rpid] }))} />
                   ))}
                   {!comments.length && !commentTop && commentsLoading ? <div style={{ display: 'grid', placeItems: 'center', padding: 20 }}><span className="spinner" /></div> : null}
                   {!comments.length && !commentTop && !commentsLoading ? <div className="side-empty">还没有评论</div> : null}
@@ -1479,11 +1527,18 @@ export default function PlayerApp() {
             </div>
             {side === 2 && detail ? (
               <div className="side-comment-compose">
+                {replyTarget ? (
+                  <div className="side-reply-target">
+                    <span>回复 @{(replyTarget.parent || replyTarget.root).user.uname}</span>
+                    <button type="button" onClick={() => { setReplyTarget(null); setCommentDraft(''); }}>取消</button>
+                  </div>
+                ) : null}
                 <textarea
+                  ref={commentInputRef}
                   value={commentDraft}
                   maxLength={1000}
                   rows={2}
-                  placeholder="发一条友善的评论…"
+                  placeholder={replyTarget ? `回复 @${(replyTarget.parent || replyTarget.root).user.uname}` : '发一条友善的评论…'}
                   onChange={(event) => setCommentDraft(event.target.value)}
                   onKeyDown={(event) => {
                     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -1495,7 +1550,7 @@ export default function PlayerApp() {
                 <div className="side-comment-compose-foot">
                   <span className="side-comment-count">{commentDraft.length}/1000 · Ctrl+Enter 发送</span>
                   <button className="btn sm primary" disabled={!commentDraft.trim() || commentSending} onClick={() => void commentSubmit()}>
-                    {commentSending ? '发送中…' : '发送评论'}
+                    {commentSending ? '发送中…' : (replyTarget ? '发送回复' : '发送评论')}
                   </button>
                 </div>
               </div>
@@ -1540,7 +1595,6 @@ export default function PlayerApp() {
               inputMode="numeric"
             />
             <input value={danmakuDraft} onChange={(event) => setDanmakuDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') danmakuSubmit(); }} placeholder="发个弹幕…" />
-            <button onClick={danmakuSubmit}>发送</button>
           </div>
           <div className="spacer" />
           <button className="ctrl" onClick={() => { setShowQuality(!showQuality); setShowPlaylist(false); setShowSettings(false); }} title="画质"><span style={{ fontSize: 11 }}>{QUALITY_LABEL[Number(options.quality)] || '画质'}</span></button>
@@ -1549,6 +1603,9 @@ export default function PlayerApp() {
           <button className="ctrl" onClick={() => { setShowSettings(!showSettings); setShowQuality(false); setShowPlaylist(false); }} title="设置"><IconSettings /></button>
           <button className="ctrl" onClick={screenshot} title="截图"><IconDownload size={15} /></button>
           <button className="ctrl" onClick={toggleFullscreen} title="全屏">{fullscreen ? <IconExitFull /> : <IconFull />}</button>
+          <span className="ctrl-divider" aria-hidden="true" />
+          <button className="ctrl" title="发送评论" onClick={() => { setSidebarOpen(true); setSide(2); setTimeout(() => commentInputRef.current?.focus(), 60); }}><IconBubble size={16} /></button>
+          <button className="ctrl send-danmaku" title="发送弹幕" onClick={() => void danmakuSubmit()}><IconSendDanmaku /></button>
         </div>
       </div>
 
@@ -1665,34 +1722,94 @@ export default function PlayerApp() {
           <button className="dm-menu-close" onClick={() => setDmMenu(null)}>关闭</button>
         </div>
       ) : null}
+      {viewerImages ? <ImageViewer images={viewerImages} initialIndex={0} onClose={() => setViewerImages(null)} /> : null}
       {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
     </div>
   );
 }
 
-function SideComment({ comment, pinned, replies, onLike, onReplies }: {
+function SideComment({ comment, pinned, replies, onLike, onReplies, onReply, onViewImages, expandedText, onToggleText }: {
   comment: Comment;
   pinned?: boolean;
   replies?: Comment[];
   onLike: (comment: Comment) => void;
   onReplies: (comment: Comment) => void;
+  onReply: (root: Comment, parent?: Comment) => void;
+  onViewImages: (images: string[]) => void;
+  expandedText: Record<number, boolean>;
+  onToggleText: (rpid: number) => void;
 }) {
+  const images = (comment.pictures || []).map((pic) => cover(pic.img_src)).filter(Boolean);
+  const longText = comment.message.length > 130 || (comment.message.match(/\n/g) || []).length >= 5;
+  const open = !!expandedText[comment.rpid];
+  const repliesOpen = replies !== undefined;
+  const replyImages = (reply: Comment) => (reply.pictures || []).map((pic) => cover(pic.img_src)).filter(Boolean);
   return (
     <div className="side-comment">
-      <img className="avatar sm" src={cover(comment.user.avatar)} referrerPolicy="no-referrer" alt="" />
+      <img className="side-avatar" src={cover(comment.user.avatar)} referrerPolicy="no-referrer" alt="" />
       <div className="side-comment-body">
-        <div className="side-comment-name">{comment.user.uname}{pinned ? ' · 置顶' : ''}</div>
-        <div className="side-comment-text">{comment.message}</div>
-        <div className="side-comment-meta">
-          <span>{relativeTime(comment.ctime)}</span>
-          <button className={comment.liked ? 'liked' : ''} onClick={() => onLike(comment)}><IconHeart size={11} /> {comment.like || ''} {comment.liked ? '已赞' : ''}</button>
-          {comment.rcount > 0 ? <button onClick={() => onReplies(comment)}>{replies ? '收起回复' : `${comment.rcount} 条回复`}</button> : null}
+        <div className="side-comment-top">
+          <span className="side-comment-name">{comment.user.uname}</span>
+          {pinned ? <span className="side-pin">置顶</span> : null}
+          {comment.location ? <span className="side-location">{comment.location}</span> : null}
+          <span className="side-comment-top-space" />
+          <button className={`side-like-btn ${comment.liked ? 'liked' : ''}`} onClick={() => onLike(comment)} title={comment.liked ? '取消点赞' : '点赞'}>
+            <IconHeart size={14} /><span>{comment.like ? formatCount(comment.like) : ''}</span>
+          </button>
+        </div>
+        <div className={`side-comment-text ${longText && !open ? 'clamped' : ''}`}>{comment.message}</div>
+        {longText ? <button className="side-text-toggle" onClick={() => onToggleText(comment.rpid)}>{open ? '收起' : '展开'}</button> : null}
+        {images.length ? (
+          <div className={`side-comment-images n${Math.min(images.length, 3)}`}>
+            {images.map((src, index) => (
+              <img key={`${src}-${index}`} src={src} referrerPolicy="no-referrer" alt="" onClick={() => onViewImages(images)} />
+            ))}
+          </div>
+        ) : null}
+        <div className="side-comment-actions">
+          {comment.rcount > 0 || repliesOpen ? (
+            <button className="side-reply-toggle" onClick={() => onReplies(comment)}>
+              <IconReplyBubble size={14} />
+              <span>{repliesOpen ? '收起回复' : `展开 ${comment.rcount} 条回复`}</span>
+              <IconChevronDown size={13} className={repliesOpen ? 'open' : ''} />
+            </button>
+          ) : <span className="side-actions-space" />}
+          <button className="side-action-text" onClick={() => onReply(comment)}>回复</button>
+          <span className="side-comment-time">{relativeTime(comment.ctime)}</span>
         </div>
         {replies?.length ? (
           <div className="side-replies">
-            {replies.map((reply) => (
-              <div key={reply.rpid}><b>{reply.user.uname}</b><span>{reply.message}</span></div>
-            ))}
+            {replies.map((reply) => {
+              const imgs = replyImages(reply);
+              return (
+                <div className="side-reply" key={reply.rpid}>
+                  <img className="side-reply-avatar" src={cover(reply.user.avatar)} referrerPolicy="no-referrer" alt="" />
+                  <div className="side-reply-body">
+                    <div className="side-comment-top">
+                      <span className="side-comment-name">{reply.user.uname}</span>
+                      {reply.location ? <span className="side-location">{reply.location}</span> : null}
+                      <span className="side-comment-top-space" />
+                      <button className={`side-like-btn ${reply.liked ? 'liked' : ''}`} onClick={() => onLike(reply)} title={reply.liked ? '取消点赞' : '点赞'}>
+                        <IconHeart size={13} /><span>{reply.like ? formatCount(reply.like) : ''}</span>
+                      </button>
+                    </div>
+                    <div className="side-reply-text">{reply.message}</div>
+                    {imgs.length ? (
+                      <div className={`side-comment-images n${Math.min(imgs.length, 3)}`}>
+                        {imgs.map((src, index) => (
+                          <img key={`${src}-${index}`} src={src} referrerPolicy="no-referrer" alt="" onClick={() => onViewImages(imgs)} />
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="side-comment-actions">
+                      <span className="side-actions-space" />
+                      <button className="side-action-text" onClick={() => onReply(comment, reply)}>回复</button>
+                      <span className="side-comment-time">{relativeTime(reply.ctime)}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </div>

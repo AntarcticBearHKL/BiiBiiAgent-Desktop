@@ -16,6 +16,9 @@ export const IconMute = ({ size = 17, className }: P) => <svg {...s(size)} class
 export const IconFull = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>;
 export const IconExitFull = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></svg>;
 export const IconDanmaku = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><rect x="3" y="5" width="18" height="12" rx="2.5" /><path d="M7 9h6M7 13h10" /></svg>;
+export const IconSendDanmaku = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><path d="M4 6.5h13v9H9l-4 2.8v-2.8H4z" /><path d="M7.5 9.5h6M7.5 12.5h3.5" /><path d="M19.5 11.5 21.5 13.5 19.5 15.5" /></svg>;
+export const IconReplyBubble = ({ size = 14, className }: P) => <svg {...s(size)} className={className}><path d="M20 11.5a8 8 0 0 1-8 8H9l-4.5 2.5V17A8 8 0 1 1 12 3a8 8 0 0 1 8 8.5z" /></svg>;
+export const IconChevronDown = ({ size = 14, className }: P) => <svg {...s(size)} className={className}><path d="m6 9 6 6 6-6" /></svg>;
 export const IconSettings = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><path d="M4 7h10M18 7h2M4 17h2M10 17h10M4 12h16" /><circle cx="16" cy="7" r="2" fill="currentColor" stroke="none" /><circle cx="8" cy="17" r="2" fill="currentColor" stroke="none" /></svg>;
 export const IconList = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><path d="M8 6h12M8 12h12M8 18h12" /><circle cx="4" cy="6" r="1" fill="currentColor" /><circle cx="4" cy="12" r="1" fill="currentColor" /><circle cx="4" cy="18" r="1" fill="currentColor" /></svg>;
 export const IconPanel = ({ size = 17, className }: P) => <svg {...s(size)} className={className}><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M15 4v16" /></svg>;
