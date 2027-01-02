@@ -80,6 +80,7 @@ contextBridge.exposeInMainWorld('biibiagent', {
   },
   update: {
     check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
     open: (url) => ipcRenderer.invoke('update:open', url),
     install: () => ipcRenderer.invoke('update:install'),
     prefs: () => ipcRenderer.invoke('update:get-prefs'),

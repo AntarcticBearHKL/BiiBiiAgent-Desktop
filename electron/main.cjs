@@ -1439,6 +1439,7 @@ function writeUpdatePrefs(patch) {
 /// One in-flight/completed installer download. The shell mirrors this to the
 /// renderer as `update:progress` / `update:ready`.
 let updateDownload = null;
+let lastUpdateInfo = null;
 
 function updatesDir() {
   return path.join(app.getPath('userData'), 'updates');
@@ -1517,8 +1518,10 @@ async function downloadUpdate(update, target) {
 }
 
 /// Start (or reuse) the background download for one release. A complete file
-/// from an earlier session is picked up without another 200 MB transfer.
-function ensureUpdateDownload(update) {
+/// from an earlier session is picked up without another 200 MB transfer. When
+/// allowStart is false (the silent check), an installer is only reused, never
+/// started: the user must explicitly choose "更新" in the prompt first.
+function ensureUpdateDownload(update, allowStart) {
   if (!update || !update.asset || !update.asset.url || !update.asset.name) return;
   const version = update.version;
   if (updateDownload && updateDownload.version === version) {
@@ -1546,6 +1549,10 @@ function ensureUpdateDownload(update) {
   } catch {
     /* not downloaded yet */
   }
+  if (!allowStart) {
+    if (updateDownload && updateDownload.version !== version) updateDownload = null;
+    return;
+  }
   updateDownload = {
     version,
     prerelease: !!update.prerelease,
@@ -1561,35 +1568,26 @@ function ensureUpdateDownload(update) {
   void downloadUpdate(update, target);
 }
 
-/// Quit, then let a detached helper run the silent NSIS installer and let the
-/// installer relaunch the freshly installed app. The helper waits for this
-/// process (and the Rust engine) to exit first, so no file is locked during
-/// the install. PowerShell must be launched through `cmd start`: a bare
-/// detached powershell.exe on Windows exits immediately without running.
+/// Quit, then let a hidden Windows Script Host helper wait for this process
+/// and the Rust engine to exit, run the silent NSIS installer, and let the
+/// installer relaunch the freshly installed app. wscript.exe is a GUI process,
+/// so this never flashes a console window.
 function launchInstallerAfterExit(installer, relaunch) {
   const targets = [process.pid];
   if (engineProcess && engineProcess.pid) targets.push(engineProcess.pid);
-  const script = updater.installerScript(installer, relaunch, targets);
-  const encoded = updater.encodePowerShell(script);
-  const helper = spawn(
-    'cmd.exe',
-    [
-      '/d',
-      '/c',
-      'start',
-      '""',
-      '/b',
-      'powershell.exe',
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-EncodedCommand',
-      encoded,
-    ],
-    { detached: true, stdio: 'ignore', windowsHide: true },
-  );
+  const vbsPath = path.join(app.getPath('temp'), `biibiagent-update-${Date.now()}.vbs`);
+  const script = updater.installerVbs(installer, relaunch, targets);
+  fs.writeFileSync(vbsPath, '\ufeff' + script, 'utf16le');
+  const helper = spawn('wscript.exe', ['//B', '//NoLogo', vbsPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  helper.on('error', () => {
+    /* the installer launch result is reported before quitting */
+  });
   helper.unref();
+  return vbsPath;
 }
 
 function checkUpdate() {
@@ -1651,7 +1649,8 @@ function checkUpdate() {
                 },
               }
             : null;
-          if (update) ensureUpdateDownload(update);
+          lastUpdateInfo = update;
+          if (update) ensureUpdateDownload(update, false);
           resolve({
             current: APP_VERSION,
             latest: best.versionText,
@@ -2365,6 +2364,12 @@ ipcMain.handle('update:set-prefs', (_event, patch) => {
   broadcast('update:prefs', next);
   return next;
 });
+ipcMain.handle('update:download', () => {
+  const update = lastUpdateInfo;
+  if (!update) return { ok: false, error: '当前没有可下载的更新' };
+  ensureUpdateDownload(update, true);
+  return { ok: true, download: updatePublicState() };
+});
 ipcMain.handle('update:install', () => {
   const download = updateDownload;
   if (
@@ -2375,9 +2380,13 @@ ipcMain.handle('update:install', () => {
   ) {
     return { ok: false, error: '安装包尚未下载完成' };
   }
-  launchInstallerAfterExit(download.path, process.execPath);
+  try {
+    launchInstallerAfterExit(download.path, process.execPath);
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
   quitting = true;
-  app.quit();
+  setTimeout(() => app.quit(), 700);
   return { ok: true };
 });
 ipcMain.handle('update:open', (_event, url) => {

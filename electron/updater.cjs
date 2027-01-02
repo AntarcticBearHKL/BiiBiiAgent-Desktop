@@ -131,4 +131,34 @@ function encodePowerShell(script) {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
-module.exports = { followRedirects, downloadAsset, installerScript, encodePowerShell };
+/// Hidden Windows Script Host helper. Unlike cmd/PowerShell it has no console
+/// window at all, so starting an update never flashes a black box.
+function installerVbs(installer, relaunch, pids) {
+  const targets = (pids || []).filter((pid) => Number(pid) > 0);
+  const quote = (value) => String(value).replace(/"/g, '""');
+  const pidList = targets.length ? targets.join(', ') : '0';
+  return [
+    'Option Explicit',
+    'Dim shell, wmi, alive, proc, procs, i, targets, installer',
+    'Set shell = CreateObject("WScript.Shell")',
+    'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+    `targets = Array(${pidList})`,
+    'For i = 1 To 200',
+    '  alive = False',
+    '  For Each proc In targets',
+    '    If proc > 0 Then',
+    '      Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE ProcessId=" & proc)',
+    '      If procs.Count > 0 Then alive = True',
+    '    End If',
+    '  Next',
+    '  If Not alive Then Exit For',
+    '  WScript.Sleep 200',
+    'Next',
+    'WScript.Sleep 500',
+    `installer = "${quote(installer)}"`,
+    'shell.Run Chr(34) & installer & Chr(34) & " /S --updated --force-run", 0, True',
+    '',
+  ].join('\r\n');
+}
+
+module.exports = { followRedirects, downloadAsset, installerScript, encodePowerShell, installerVbs };

@@ -44,6 +44,7 @@ export default function SettingsPage() {
   const [sender, setSender] = useState('');
   const [updateState, setUpdateState] = useState('');
   const [updateReady, setUpdateReady] = useState<any>(null);
+  const [updateInfo, setUpdateInfo] = useState<any>(null);
   const [updatePrefs, setUpdatePrefs] = useState<{ beta: boolean; auto: boolean }>({ beta: false, auto: true });
   const [theme, setTheme] = useState<0 | 1 | 2>(settings.theme === 2 ? 1 : 0);
   const [appVersion, setAppVersion] = useState('1.0.2');
@@ -130,6 +131,7 @@ export default function SettingsPage() {
     try {
       const result = await window.biibiagent.update.check();
       const info = result?.update || null;
+      setUpdateInfo(info);
       const prerelease = !!(info?.prerelease || info?.channel === 'beta' || result?.download?.prerelease);
       const label = updateChannelLabel(prerelease);
       if (result?.download?.status === 'ready') {
@@ -137,14 +139,34 @@ export default function SettingsPage() {
         setUpdateState(`发现${label} ${info?.version || result?.latest || ''} · 安装包已就绪`);
       } else if (info) {
         setUpdateReady(null);
-        setUpdateState(`发现${label} ${info.version} · 正在后台下载`);
+        setUpdateState(`发现${label} ${info.version} · 可点击更新`);
       } else {
         setUpdateReady(null);
         setUpdateState(`已是最新版本（${result?.current || ''}）`);
       }
     } catch (error: any) {
       setUpdateReady(null);
+      setUpdateInfo(null);
       setUpdateState(`检查更新失败：${error.message}`);
+    }
+  };
+
+  const startUpdateFromSettings = async () => {
+    setUpdateState('正在开始下载更新…');
+    try {
+      const result = await window.biibiagent.update.download?.();
+      if (result?.download) {
+        if (result.download.status === 'downloading') {
+          setUpdateReady(null);
+          setUpdateState(`正在下载 ${result.download.version}… ${Math.round(result.download.percent || 0)}%`);
+        } else if (result.download.status === 'ready') {
+          setUpdateReady(result.download);
+          setUpdateState(`发现${updateChannelLabel(!!result.download.prerelease)} ${result.download.version} · 安装包已就绪`);
+        }
+      }
+      if (result && result.ok === false) setUpdateState(`无法开始更新：${result.error || '未知错误'}`);
+    } catch (error: any) {
+      setUpdateState(`更新失败：${error?.message || error}`);
     }
   };
 
@@ -177,9 +199,16 @@ export default function SettingsPage() {
     }).catch(() => {});
     void checkUpdate();
     const offProgress = window.biibiagent.update.onProgress?.((state: any) => {
-      if (state?.status === 'ready') {
+      if (!state) return;
+      if (state.status === 'downloading') {
+        setUpdateReady(null);
+        setUpdateState(`正在下载${updateChannelLabel(!!state.prerelease)} ${state.version}… ${Math.round(state.percent || 0)}%`);
+      } else if (state.status === 'ready') {
         setUpdateReady(state);
         setUpdateState(`发现${updateChannelLabel(!!state.prerelease)} ${state.version} · 安装包已就绪`);
+      } else if (state.status === 'error') {
+        setUpdateReady(null);
+        setUpdateState(`更新下载失败：${state.error || '请重试'}`);
       }
     });
     const offReady = window.biibiagent.update.onReady?.((state: any) => {
@@ -431,6 +460,8 @@ export default function SettingsPage() {
               <SettingsRow name="检查更新" desc={updateState || (updatePrefs.beta ? '检查范围：正式版 + 测试版' : '检查范围：仅正式版')}>
                 {updateReady ? (
                   <button className="btn sm primary" onClick={() => window.biibiagent.update.install()}>重启安装</button>
+                ) : updateInfo ? (
+                  <button className="btn sm primary" onClick={startUpdateFromSettings}>更新</button>
                 ) : (
                   <button className="btn sm" onClick={checkUpdate}>检查更新</button>
                 )}
@@ -438,7 +469,7 @@ export default function SettingsPage() {
               <SettingsRow name="下载测试版" desc="包含 Beta / RC 等预发布版本；默认关闭，仅更新正式版">
                 <Toggle on={updatePrefs.beta} onChange={(value) => setUpdatePrefsPatch({ beta: value })} />
               </SettingsRow>
-              <SettingsRow name="自动更新" desc="启动时自动检查并后台下载可用安装包">
+              <SettingsRow name="自动更新" desc="启动时自动检查，发现新版本后弹窗询问是否更新">
                 <Toggle on={updatePrefs.auto} onChange={(value) => setUpdatePrefsPatch({ auto: value })} />
               </SettingsRow>
             </div>

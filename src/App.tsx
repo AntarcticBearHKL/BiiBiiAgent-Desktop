@@ -29,6 +29,13 @@ import { clearPreloadedData } from './preload';
 
 type HotSearchItem = { keyword: string; show_name: string };
 
+function formatUpdateSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 /// Areas that own their pointer gestures. Everything else in the shell can be
 /// used as a window-drag handle; the handler below hands the press to Windows'
 /// native move loop instead of a JS timer, so a lost pointerup cannot leave the
@@ -91,6 +98,8 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   const [bootError, setBootError] = useState('');
   const [notice, setNotice] = useState<any>(null);
   const [updateDownload, setUpdateDownload] = useState<any>(null);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateError, setUpdateError] = useState('');
   const [maximized, setMaximized] = useState(false);
   const [appVersion, setAppVersion] = useState(initial?.version || '0.1.0');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -446,23 +455,34 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
         const prefs = await window.biibiagent.update.prefs?.().catch(() => null);
         if (prefs && prefs.auto === false) return;
         const result = await window.biibiagent.update.check();
-        if (result?.update) {
-          setNotice(result.update);
-          if (result.download) setUpdateDownload(result.download);
+        const info = result?.update || null;
+        if (!info) return;
+        let ignored = '';
+        try {
+          ignored = localStorage.getItem('biibiagent.ignoredUpdateVersion') || '';
+        } catch {
+          /* storage may be unavailable */
         }
+        if (ignored === info.version) return;
+        setUpdateError('');
+        setUpdateInstalling(false);
+        setNotice(info);
+        if (result.download) setUpdateDownload(result.download);
       } catch {
         /* offline is fine */
       }
     }, 4000);
     const off = window.biibiagent.update.onResult?.((result: any) => {
       if (result?.update) {
+        setUpdateError('');
+        setUpdateInstalling(false);
         setNotice(result.update);
         if (result.download) setUpdateDownload(result.download);
       } else if (result?.error) show(`检查更新失败：${result.error}`, true);
       else show('已经是最新版本');
     });
-    // The shell downloads the installer in the background and reports its
-    // progress here; the banner turns into the restart-install action.
+    // The shell reports download progress and completion; the center dialog
+    // turns these into a progress bar and the install action.
     const offProgress = window.biibiagent.update.onProgress?.((state: any) => setUpdateDownload(state));
     const offReady = window.biibiagent.update.onReady?.((state: any) => setUpdateDownload(state));
     const offPrefs = window.biibiagent.update.onPrefs?.((prefs: any) => {
@@ -479,6 +499,51 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
       offPrefs?.();
     };
   }, [show]);
+
+  const startUpdateDownload = useCallback(async () => {
+    if (!notice || updateInstalling) return;
+    setUpdateError('');
+    try {
+      const result = await window.biibiagent.update.download?.();
+      if (result?.download) setUpdateDownload(result.download);
+      if (result && result.ok === false) setUpdateError(result.error || '无法开始下载更新');
+    } catch (error: any) {
+      setUpdateError(error?.message || '无法开始下载更新');
+    }
+  }, [notice, updateInstalling]);
+
+  const dismissUpdatePrompt = useCallback((remember: boolean) => {
+    if (!notice) return;
+    if (remember) {
+      try {
+        localStorage.setItem('biibiagent.ignoredUpdateVersion', notice.version);
+      } catch {
+        /* storage may be unavailable */
+      }
+    }
+    setUpdateError('');
+    setUpdateInstalling(false);
+    setNotice(null);
+  }, [notice]);
+
+  const installUpdate = useCallback(async () => {
+    if (!notice || updateInstalling) return;
+    setUpdateInstalling(true);
+    setUpdateError('');
+    // Keep the dialog visible long enough to read the installing state before
+    // the shell launches the hidden installer helper and quits.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      const result = await window.biibiagent.update.install?.();
+      if (result && result.ok === false) {
+        setUpdateInstalling(false);
+        setUpdateError(result.error || '无法启动安装程序');
+      }
+    } catch (error: any) {
+      setUpdateInstalling(false);
+      setUpdateError(error?.message || '无法启动安装程序');
+    }
+  }, [notice, updateInstalling]);
 
   useEffect(() => {
     const off = window.biibiagent.engineStatusChanged?.((status: any) => {
@@ -935,6 +1000,11 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     }
   })();
 
+  const activeUpdateDownload = notice && updateDownload?.version === notice.version ? updateDownload : null;
+  const updateDownloading = activeUpdateDownload?.status === 'downloading';
+  const updateReady = activeUpdateDownload?.status === 'ready';
+  const updateFailed = activeUpdateDownload?.status === 'error';
+
   return (
     <AppContext.Provider value={{ settings, account, saveSettings, reloadSettings, navigate, route, toast: show, launch, enqueue, refreshAccount, logout, openSearch: openSearchMorph }}>
       <div
@@ -1180,29 +1250,6 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
 
           <main className={`page${route.name === 'history' ? ' page-history' : ''}${route.name === 'messages' ? ' page-messages' : ''}${route.name === 'dynamic' ? ' page-dynamic' : ''}${route.name === 'fish' ? ' page-agent' : ''}`}>
             <div className="page-inner" key={`${route.name}-${route.id}`}>
-              {notice ? (
-                <div className="banner">
-                  <span>
-                    发现{notice.prerelease ? '测试版' : '新版本'} {notice.version}（当前 {appVersion}）
-                    {updateDownload?.version === notice.version && updateDownload.status === 'downloading'
-                      ? ` · 正在后台下载 ${Math.round(updateDownload.percent || 0)}%`
-                      : ''}
-                    {updateDownload?.version === notice.version && updateDownload.status === 'ready'
-                      ? ' · 安装包已就绪'
-                      : ''}
-                    {updateDownload?.version === notice.version && updateDownload.status === 'error'
-                      ? ' · 下载失败'
-                      : ''}
-                  </span>
-                  <span className="spacer" />
-                  {updateDownload?.version === notice.version && updateDownload.status === 'ready' ? (
-                    <button className="btn sm primary" onClick={() => window.biibiagent.update.install()}>重启安装</button>
-                  ) : (
-                    <button className="btn sm primary" onClick={() => window.biibiagent.update.open(notice.url)}>查看</button>
-                  )}
-                  <button className="btn sm ghost" onClick={() => setNotice(null)}>忽略</button>
-                </div>
-              ) : null}
               {page}
             </div>
           </main>
@@ -1341,7 +1388,118 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
 
         </div>
 
-        {logoutConfirmOpen ? (
+        {notice ? (
+        <div
+          className="confirm-backdrop no-drag"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !updateDownloading && !updateInstalling) {
+              dismissUpdatePrompt(!updateReady);
+            }
+          }}
+        >
+          <div className="confirm-dialog update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+            <div className="confirm-head">
+              <div className="confirm-badge update-badge"><IconDownload size={18} /></div>
+              <div>
+                <div className="confirm-title" id="update-dialog-title">
+                  {updateReady ? '更新下载完成' : updateDownloading ? '正在下载更新' : updateFailed ? '更新下载失败' : `发现${notice.prerelease ? '测试版' : '新版本'} ${notice.version}`}
+                </div>
+                <div className="confirm-text">
+                  当前版本 {appVersion}{notice.version ? ` · 目标版本 ${notice.version}${notice.prerelease ? '（测试版）' : ''}` : ''}
+                </div>
+              </div>
+            </div>
+
+            {updateDownloading ? (
+              <div className="update-progress">
+                <div className="update-progress-track">
+                  <div
+                    className="update-progress-fill"
+                    style={{ width: `${Math.max(0, Math.min(100, Number(activeUpdateDownload?.percent) || 0))}%` }}
+                  />
+                </div>
+                <div className="update-progress-meta">
+                  <span>正在下载安装包… {Math.round(Number(activeUpdateDownload?.percent) || 0)}%</span>
+                  <span>
+                    {formatUpdateSize(Number(activeUpdateDownload?.received) || 0)} / {formatUpdateSize(Number(activeUpdateDownload?.total) || 0)}
+                  </span>
+                </div>
+                <div className="update-progress-hint">下载完成后会在这里提示安装，请稍候。</div>
+              </div>
+            ) : updateReady ? (
+              <div className="update-ready-box">
+                <div className="update-ready-title">安装包已下载完成</div>
+                <div className="update-ready-text">点击「立即安装并重启」，应用会退出并自动完成更新后重新打开。</div>
+              </div>
+            ) : (
+              <>
+                {notice.notes ? (
+                  <div className="update-notes">
+                    <div className="update-notes-title">更新内容</div>
+                    <div className="update-notes-body">{notice.notes}</div>
+                  </div>
+                ) : (
+                  <div className="update-notes">
+                    <div className="update-notes-body">包含稳定性改进和问题修复。</div>
+                  </div>
+                )}
+                {updateFailed ? (
+                  <div className="update-error">
+                    {activeUpdateDownload?.error ? `下载失败：${activeUpdateDownload.error}` : '更新下载失败，请重试。'}
+                  </div>
+                ) : null}
+              </>
+            )}
+            {updateError ? <div className="update-error">{updateError}</div> : null}
+
+            <div className="confirm-actions update-actions">
+              {updateDownloading ? null : updateReady ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={updateInstalling}
+                    onClick={() => dismissUpdatePrompt(false)}
+                  >
+                    稍后
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={updateInstalling}
+                    onClick={() => void installUpdate()}
+                  >
+                    {updateInstalling ? '正在启动安装…' : '立即安装并重启'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={updateInstalling}
+                    onClick={() => dismissUpdatePrompt(true)}
+                  >
+                    忽略
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={updateInstalling}
+                    onClick={() => void startUpdateDownload()}
+                  >
+                    {updateFailed ? '重试更新' : '更新'}
+                  </button>
+                </>
+              )}
+            </div>
+            {updateInstalling ? <div className="update-installing">安装程序已启动，应用即将重启…</div> : null}
+          </div>
+        </div>
+      ) : null}
+
+      {logoutConfirmOpen ? (
           <div
             className="confirm-backdrop no-drag"
             role="presentation"

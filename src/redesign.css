@@ -7555,3 +7555,60 @@ button.dy-stat:hover { color: var(--text); }
 .side-comment-compose .btn.sm.primary { height: 32px; padding: 0 15px; border: 0; border-radius: 16px; background: #fb7299; color: #fff; font-size: 12px; font-weight: 700; }
 .side-reply-target { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; color: #5f636c; font-size: 11.5px; font-weight: 600; }
 .side-reply-target button { padding: 2px 0; border: 0; background: transparent; color: #d6336c; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+
+/* ---------- centered update dialog ---------- */
+.update-dialog { width: min(460px, 100%); }
+.update-badge {
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+}
+.update-notes {
+  margin-top: 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  overflow: hidden;
+}
+.update-notes-title { padding: 10px 14px 0; font-size: 11.5px; font-weight: 650; color: var(--text-faint); letter-spacing: 0.03em; }
+.update-notes-body {
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 14px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--text-dim);
+  user-select: text;
+}
+.update-progress { margin-top: 18px; }
+.update-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 70%, transparent);
+  overflow: hidden;
+}
+.update-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.18s ease; }
+.update-progress-meta { display: flex; justify-content: space-between; gap: 10px; margin-top: 9px; font-size: 12px; color: var(--text-dim); }
+.update-progress-hint, .update-installing { margin-top: 10px; font-size: 11.5px; color: var(--text-faint); }
+.update-ready-box {
+  margin-top: 18px;
+  padding: 13px 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+.update-ready-title { font-size: 13px; font-weight: 650; color: var(--text); }
+.update-ready-text { margin-top: 5px; font-size: 12px; line-height: 1.65; color: var(--text-dim); }
+.update-error {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.update-actions .btn.primary { min-width: 96px; }
